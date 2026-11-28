@@ -280,9 +280,6 @@ func TestWorktreeRenameHTTPValidation(t *testing.T) {
 // page, so the top-left buttons agree on both pages.
 func TestStreamPageHeaderButtons(t *testing.T) {
 	renameTestWorktree(t)
-	saved := sshHost
-	sshHost = "slop"
-	defer func() { sshHost = saved }()
 	for _, tc := range []struct {
 		name string
 		url  string
@@ -297,9 +294,9 @@ func TestStreamPageHeaderButtons(t *testing.T) {
 			writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", tc.url, "pane", "", "")
 			body := w.Body.String()
 			for _, s := range []string{
-				`href="zed://ssh/slop`,
-				`href="vscode://vscode-remote/ssh-remote+slop`,
-				`href="webdiff://ghostty?host=slop`,
+				`data-copy="aix open zed /`,
+				`data-copy="aix open code /`,
+				`data-copy="aix ssh /`,
 				`id="wt-new-btn"`,
 				`id="wt-create-row"`,
 				`class="toggle wide-only" href="/history/?kind=`,

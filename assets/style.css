@@ -333,7 +333,8 @@ a { color: var(--accent) }
 .dir-copy.copy-ok { color: var(--added) }
 /* Same treatment as .dir-copy, tightened up because these two sit side by
    side and would otherwise push the stats off a narrow row. */
-.dir-open { flex: 0 0 auto; align-self: center; background: transparent; border: none; color: var(--muted); padding: 0 8px; text-decoration: none; -webkit-tap-highlight-color: transparent }
+.dir-open { flex: 0 0 auto; align-self: center; background: transparent; border: none; color: var(--muted); padding: 0 8px; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent }
+.dir-open.copy-ok, .file-open.copy-ok { color: var(--added) }
 .dir-open:hover { color: var(--accent) }
 .section-title { margin: 24px 0 0; padding: 8px 12px; color: var(--muted); font-size: 11px; font-weight: normal; text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px solid var(--border) }
 
@@ -462,7 +463,7 @@ details:not([open]) > summary::before { content: "▸" }
    writeFileOpenLinks in webdiff.go. Like .dir-open, without a button
    frame. */
 .file-open-links { gap: 4px; flex: 0 0 auto }
-.file-open { color: var(--muted); padding: 0 4px; text-decoration: none; -webkit-tap-highlight-color: transparent }
+.file-open { color: var(--muted); background: transparent; border: none; padding: 0 4px; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent }
 .file-open:hover { color: var(--accent) }
 .file-open .icon { width: 13px; height: 13px }
 details { margin-bottom: 0 }
@@ -587,6 +588,10 @@ details .term-container { margin: 0 }
 .modal-github-row { display: flex; align-items: center; gap: 8px; justify-content: flex-end }
 .modal-github-pr { flex: 0 1 180px }
 .modal-github-pending { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; white-space: nowrap }
+/* The toast shows the text that a [data-copy] button copied, so the user
+   sees an aix command before the paste. */
+.copy-toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(90vw, 900px); padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; z-index: 1000; box-shadow: 0 2px 8px rgba(0,0,0,.25) }
+.copy-toast-err { color: var(--color-1) }
 
 /* Overall-review composer pinned above the modal footer. Always
    present (regardless of how many line/file comments are queued) so

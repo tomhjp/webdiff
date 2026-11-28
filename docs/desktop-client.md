@@ -84,12 +84,8 @@ your credential helpers and does not follow redirects.
 
 ## Editor links
 
-Through the client, the Zed, VS Code, and Ghostty links of the sandbox pages
-open the open page of the actions server. It makes the link from `-ssh-host`
-and the path, and you click it there. You can let the browser always open
-these apps from http://webdiff:8081/. **Do not** let the browser always open
-them from http://webdiff:8080/ or from the sandbox: a page from the sandbox can open
-such a link with no click.
+The Zed, VS Code, and Ghostty buttons of the pages now copy `aix` commands
+(see [editor-links.md](editor-links.md)), with and without the client.
 
 ## Review comments to GitHub
 

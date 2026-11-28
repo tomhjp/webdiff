@@ -120,9 +120,10 @@ deletes the posted comments on the sandbox.
 
 ### `aix open <zed|code> <path>[:<line>]` and `aix ssh <dir>`
 
-`aix open` opens the path on the sandbox in Zed or VS Code with their SSH
-remote links. A `:<line>` opens a file at the line. `aix ssh` opens a shell in
-`<dir>` on the sandbox in the terminal where you run it.
+The Zed, VS Code, and terminal buttons copy these commands. `aix open` opens
+the path on the sandbox in Zed or VS Code with their SSH remote links. A
+`:<line>` opens a file at the line. `aix ssh` opens a shell in `<dir>` on the
+sandbox in the terminal where you run it.
 
 ### `aix info <dir>` and `aix where`
 

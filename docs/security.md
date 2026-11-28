@@ -15,8 +15,8 @@ the laptop, or code that opens a network listener.
   JSON, HTTP status codes and redirects, git objects and refs, remote URLs,
   branch names, ssh output, stderr, and the text in a terminal.
 - **The laptop** is the computer of the user. On it are the browser,
-  `webdiff client`, `webdiff github`, the VS Code extension, the `webdiff://`
-  URL handler, and the editors. The laptop holds the credentials of the user:
+  `webdiff client`, `webdiff github`, `aix`, the VS Code extension, and the
+  editors. The laptop holds the credentials of the user:
   the git credentials and the GitHub login, the ssh keys, and the Tailscale
   identity of the laptop. **The laptop is trusted.**
 - **The tailnet** connects the two. Tailscale gives each connection the
@@ -71,12 +71,11 @@ To obey this rule:
 8. **Do not send laptop data back to the sandbox.** Responses and errors from
    laptop actions (git, `gh`, GitHub API) must stay in laptop UI. Do not send
    them to a page that the sandbox controls.
-9. **Treat deep links as hostile.** Pages from the sandbox contain `vscode://`,
-   `zed://`, and `webdiff://` links. Agent output and Markdown files can also
-   contain such links. A sandbox script can open them without a click. A URL
-   handler on the laptop must pin the host and validate all input, as the
-   `webdiff://` handler does (`deploy/install-url-handler.sh`). Do not select
-   "always allow" when the browser asks to open one of these apps.
+9. **No deep links.** The pages have no `zed://`, `vscode://`, or
+   `webdiff://` links: the editor buttons copy `aix open` and `aix ssh`
+   commands. A page from the sandbox can still open a deep link with no
+   click, so do not let the browser open an app from a sandbox page. Do not
+   add a URL handler on the laptop.
 
 ## Rule 2: the sandbox serves only on Tailscale, with the identity of the node
 
@@ -158,14 +157,12 @@ settings:
   X11, and port forwarding, environment forwarding, and shared connections,
   for webdiff and for git (`GIT_SSH_COMMAND`). The top directory that the
   sandbox reports must contain the directory of the checkout.
-- **Deep links (rule 1).** Through the client, the editor links open the
-  `/open` page of the actions server. That page makes the link from the
-  `-ssh-host` of the client, and accepts only plain absolute paths. The user
-  must click it. Raw links in sandbox pages still depend on the prompt of the
-  browser, so do not let the browser always open these apps from the sandbox.
+- **Deep links (rule 1).** `writeOpenButtons` and `writeFileOpenLinks` emit
+  buttons that copy `aix` commands, only for paths that `aix` accepts
+  (`aixPath`). `aix` takes the ssh host from its own config.
 - **VS Code extension (rules 1 and 3).** The user starts each action from the
-  command palette. `webdiff github` uses the same repo allowlist, with
-  `webdiff.githubRepos` in place of `-github-repos`. Text from the
+  command palette, and the extension runs `aix -json`. It gives `aix` the
+  code of the plan only after a click in a modal dialog. Text from the
   sandbox goes through `plain()`, which removes Markdown links, before VS
   Code shows it. In a Remote-SSH window, the extension shows a warning if the
   VS Code settings of rule 3 are on.

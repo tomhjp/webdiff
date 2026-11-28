@@ -137,12 +137,6 @@ func agentChoices() []string {
 	return ids
 }
 
-// sshHost is how the machine running the _browser_ reaches this one over
-// SSH, for the hand-off links writeOpenButtons emits. The MagicDNS name is
-// only a guess at that — it's wrong as soon as the user's ~/.ssh/config
-// needs a different user, port or key — so -ssh-host overrides it.
-var sshHost string
-
 // cacheRoot is the top-level webdiff cache directory (e.g.
 // ~/.cache/webdiff), holding only things webdiff can rebuild: per-repo
 // warm git index/object caches, pane attachments, session archives.
@@ -1353,90 +1347,66 @@ func writeHomeWorktreeForm(b *strings.Builder, id string, target repostats.Targe
 	b.WriteString(`</div>`)
 }
 
-// writeOpenButtons emits links that open dir in Zed, VS Code, and Ghostty on
-// the machine running the browser. They have to be plain anchors to a custom
-// scheme rather than a fetch: this page comes straight off the sandbox, so
-// a request would land back here instead of on the desktop, and only a
-// top-level navigation reaches the client's OS at all.
+// writeOpenButtons emits buttons that copy aix commands, which open dir
+// in Zed, VS Code, or a shell on the laptop (see cmd/aix). The user
+// pastes the command in a terminal of the laptop. The page does not use
+// deep links such as zed:// or vscode://: the sandbox is not trusted
+// (see docs/security.md), so nothing on the page starts a program on
+// the laptop.
 //
-// Zed and VS Code register their own schemes and support SSH remote links.
-// Ghostty has no inbound scheme, hence webdiff:// and
-// deploy/install-url-handler.sh. None resolve on iOS, so .open-link hides
-// them below 900px.
-//
-// Each link also has data-app, data-dir, and for a file data-file and
-// data-line. Through the desktop client, app.js uses them to open the
-// /open page of the client in place of the custom scheme. That page
-// makes the link itself, with the ssh host of the client, and the user
-// must click it there (see docs/security.md).
-//
-// Without an sshHost there's no host to name, and we'd rather emit nothing
-// than a link that can't connect.
+// The buttons are hidden below 900px, because a phone has no terminal.
 func writeOpenButtons(b *strings.Builder, dir, cls string) {
-	if dir == "" || sshHost == "" {
+	if !aixPath(dir) {
 		return
 	}
-	short := tildePath(dir)
-	data := openLinkData(dir, "", 0)
-	writeEditorLinks(b, dir, short, cls, data)
-	ghostty := template.HTMLEscapeString("webdiff://ghostty?host=" +
-		url.QueryEscape(sshHost) + "&dir=" + url.QueryEscape(dir))
-	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open a shell in %s" data-app="ghostty"%s>%s</a>`,
-		cls, ghostty, template.HTMLEscapeString(short), data, icon("icon-ghostty"))
+	short := template.HTMLEscapeString(tildePath(dir))
+	writeEditorButtons(b, dir, short, cls)
+	fmt.Fprintf(b, `<button class="%s open-link" type="button" data-copy="%s" title="copy a command that opens a shell in %s">%s</button>`,
+		cls, template.HTMLEscapeString("aix ssh "+dir), short, icon("icon-ghostty"))
 }
 
-// writeFileOpenLinks emits links that open file at line in Zed and VS
-// Code. file is relative to dir. The diff page puts them in the heading
-// of each file.
+// writeFileOpenLinks emits buttons that copy aix commands, which open
+// file at line in Zed or VS Code. file is relative to dir. The diff page
+// puts them in the heading of each file.
 func writeFileOpenLinks(b *strings.Builder, dir, file string, line int) {
-	if dir == "" || sshHost == "" {
+	target := strings.TrimSuffix(dir, "/") + "/" + file
+	if !aixPath(target) {
 		return
 	}
 	// The wrapper is one item of the flex <summary>, so the gap between
-	// the two links is smaller than the gap between the summary items.
+	// the two buttons is smaller than the gap between the summary items.
 	b.WriteString(`<span class="file-open-links open-link">`)
-	writeEditorLinks(b, editorFileTarget(dir, file, line), file, "file-open", openLinkData(dir, file, max(line, 1)))
+	// VS Code opens a remote path as a file only with a ":line"
+	// suffix. Without it, VS Code opens the path as a folder.
+	writeEditorButtons(b, target+":"+strconv.Itoa(max(line, 1)), template.HTMLEscapeString(file), "file-open")
 	b.WriteString(`</span>`)
 }
 
-// openLinkData returns the data attributes of an open link for app.js.
-func openLinkData(dir, file string, line int) string {
-	s := ` data-dir="` + template.HTMLEscapeString(dir) + `"`
-	if file != "" {
-		s += ` data-file="` + template.HTMLEscapeString(file) + `" data-line="` + strconv.Itoa(line) + `"`
-	}
-	return s
+// writeEditorButtons emits the Zed and VS Code buttons for target, an
+// absolute path with an optional ":line" suffix. name is the HTML text
+// that the titles use for target.
+func writeEditorButtons(b *strings.Builder, target, name, cls string) {
+	fmt.Fprintf(b, `<button class="%s open-link" type="button" data-copy="%s" title="copy a command that opens %s in Zed">%s</button>`,
+		cls, template.HTMLEscapeString("aix open zed "+target), name, icon("icon-zed"))
+	fmt.Fprintf(b, `<button class="%s open-link" type="button" data-copy="%s" title="copy a command that opens %s in VS Code">%s</button>`,
+		cls, template.HTMLEscapeString("aix open code "+target), name, icon("icon-vscode"))
 }
 
-// writeEditorLinks emits the Zed and VS Code links that open target
-// over SSH. target is an absolute path, with an optional ":line"
-// suffix. name is the text that the link titles use for target. data
-// are the data attributes from openLinkData.
-func writeEditorLinks(b *strings.Builder, target, name, cls, data string) {
-	// target is absolute, so it supplies the separator after the host.
-	zed := template.HTMLEscapeString("zed://ssh/" + sshHost + target)
-	vscode := template.HTMLEscapeString("vscode://vscode-remote/ssh-remote+" + sshHost + target)
-	name = template.HTMLEscapeString(name)
-	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open %s in Zed" data-app="zed"%s>%s</a>`,
-		cls, zed, name, data, icon("icon-zed"))
-	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open %s in VS Code" data-app="vscode"%s>%s</a>`,
-		cls, vscode, name, data, icon("icon-vscode"))
-}
+// aixPathRE is the pattern of the paths that aix accepts (see checkPath
+// in cmd/aix). A path that matches needs no shell quotes.
+var aixPathRE = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]*$`)
 
-// editorFileTarget returns the editor link target for line of file.
-// file is relative to dir. Each segment of file is percent-encoded, so
-// characters such as "#" and "?" stay in the path. Both editors decode
-// the path.
-//
-// The target always has a ":line" suffix. VS Code opens a remote path
-// as a file only if it has this suffix. Without it, VS Code opens the
-// path as a folder.
-func editorFileTarget(dir, file string, line int) string {
-	segs := strings.Split(file, "/")
-	for i, s := range segs {
-		segs[i] = url.PathEscape(s)
+// aixPath reports whether aix accepts the path p.
+func aixPath(p string) bool {
+	if len(p) > 4096 || !aixPathRE.MatchString(p) {
+		return false
 	}
-	return strings.TrimSuffix(dir, "/") + "/" + strings.Join(segs, "/") + ":" + strconv.Itoa(max(line, 1))
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 // icon references one of the <symbol>s in the assets/icons.svg sprite that
@@ -2586,7 +2556,9 @@ func main() {
 	rexSocketFlag := flag.String("rex-socket", defaultRexSocket(), "Unix socket of the Rex server")
 	branchPrefixFlag := flag.String("branch-prefix", "", "default branch prefix to prepopulate when creating worktrees and hide on the home page")
 	onMainFlag := flag.String("develop-on-main", "", "comma-separated repos under the root that are developed directly on main; the home page shows them above the repos section with their branch and diff stats, and shows the other repos with buttons to start a worktree or an agent")
-	sshHostFlag := flag.String("ssh-host", "", "how the browser's machine reaches this one over SSH (e.g. an ~/.ssh/config alias); defaults to this node's MagicDNS name")
+	// -ssh-host is not used now: aix on the laptop has the ssh host in
+	// its config. The flag stays, so that old service files still start.
+	flag.String("ssh-host", "", "not used; the ssh host is in the config of aix on the laptop")
 	maintnerFlag := flag.String("maintner", "", "base URL of a maintner server (e.g. http://maintner.corp.ts.net) that supplies the GitHub pull request of each branch")
 	prPollFlag := flag.Duration("pr-poll", 15*time.Minute, "interval of the git ls-remote poll for the pull requests of repos that maintner does not watch, or of all repos with no -maintner, while a branch of the repo has a commit from the last 3 hours; 0 turns the poll off")
 	prPollIdleFlag := flag.Duration("pr-poll-idle", 24*time.Hour, "interval of the git ls-remote poll for a repo with no commit on its branches in the last 3 hours")
@@ -2677,11 +2649,6 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "tailscale identity check failed:", err)
 		os.Exit(1)
-	}
-
-	sshHost = strings.TrimSpace(*sshHostFlag)
-	if sshHost == "" {
-		sshHost = auth.dnsName
 	}
 
 	statsManager, err = repostats.New(repostats.Config{

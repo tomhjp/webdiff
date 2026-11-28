@@ -10,19 +10,15 @@ import (
 )
 
 func TestWriteOpenButtons(t *testing.T) {
-	saved := sshHost
-	defer func() { sshHost = saved }()
-
-	t.Run("emits all schemes", func(t *testing.T) {
-		sshHost = "slop"
+	t.Run("copies aix commands", func(t *testing.T) {
 		var b strings.Builder
 		writeOpenButtons(&b, "/home/ubuntu/ai/webdiff", "dir-open")
 		got := b.String()
 		for _, want := range []string{
-			`href="zed://ssh/slop/home/ubuntu/ai/webdiff"`,
-			`href="vscode://vscode-remote/ssh-remote+slop/home/ubuntu/ai/webdiff"`,
-			`href="webdiff://ghostty?host=slop&amp;dir=%2Fhome%2Fubuntu%2Fai%2Fwebdiff"`,
-			`class="dir-open open-link"`,
+			`data-copy="aix open zed /home/ubuntu/ai/webdiff"`,
+			`data-copy="aix open code /home/ubuntu/ai/webdiff"`,
+			`data-copy="aix ssh /home/ubuntu/ai/webdiff"`,
+			`class="dir-open open-link" type="button"`,
 			`<use href="#icon-zed"/>`,
 			`<use href="#icon-vscode"/>`,
 			`<use href="#icon-ghostty"/>`,
@@ -31,12 +27,15 @@ func TestWriteOpenButtons(t *testing.T) {
 				t.Errorf("output missing %s:\n%s", want, got)
 			}
 		}
+		// The page starts no program on the laptop.
+		if strings.Contains(got, "href=") && strings.Contains(got, "://") {
+			t.Errorf("output has a deep link:\n%s", got)
+		}
 	})
 
 	// A <use> naming a symbol the sprite doesn't define renders as an empty
 	// box, which looks like a missing button rather than an error.
 	t.Run("sprite defines every referenced symbol", func(t *testing.T) {
-		sshHost = "slop"
 		var b strings.Builder
 		writeOpenButtons(&b, "/tmp/x", "dir-open")
 		for _, id := range []string{"icon-zed", "icon-vscode", "icon-ghostty"} {
@@ -49,60 +48,17 @@ func TestWriteOpenButtons(t *testing.T) {
 		}
 	})
 
-	// Without a host the links can't name anywhere to connect, so they're
-	// suppressed rather than rendered dead.
-	t.Run("suppressed without ssh host", func(t *testing.T) {
-		sshHost = ""
-		var b strings.Builder
-		writeOpenButtons(&b, "/home/ubuntu/ai/webdiff", "dir-open")
-		if b.Len() != 0 {
-			t.Errorf("want no output, got %q", b.String())
-		}
-	})
-
-	t.Run("suppressed without dir", func(t *testing.T) {
-		sshHost = "slop"
-		var b strings.Builder
-		writeOpenButtons(&b, "", "dir-open")
-		if b.Len() != 0 {
-			t.Errorf("want no output, got %q", b.String())
-		}
-	})
-
-	// A path containing HTML or query metacharacters must not be able to
-	// break out of the attribute or graft on another query parameter.
-	t.Run("escapes hostile paths", func(t *testing.T) {
-		sshHost = "slop"
-		var b strings.Builder
-		writeOpenButtons(&b, `/tmp/a"><script>&x=1`, "dir-open")
-		got := b.String()
-		if strings.Contains(got, "<script>") {
-			t.Errorf("unescaped markup leaked:\n%s", got)
-		}
-		// The & belongs to the path, so it must arrive percent-encoded
-		// rather than as a parameter separator.
-		if strings.Contains(got, "&x=1") {
-			t.Errorf("path's & not encoded:\n%s", got)
-		}
-	})
-}
-
-func TestEditorFileTarget(t *testing.T) {
-	for _, tc := range []struct {
-		dir, file string
-		line      int
-		want      string
-	}{
-		{"/r", "a.go", 3, "/r/a.go:3"},
-		{"/r/", "dir/a.go", 1, "/r/dir/a.go:1"},
-		// VS Code opens a remote path as a file only with a line.
-		{"/r", "a.go", 0, "/r/a.go:1"},
-		// "#" and "?" would end the path of the URL.
-		{"/r", "x/a b#?.go", 7, "/r/x/a%20b%23%3F.go:7"},
-	} {
-		if got := editorFileTarget(tc.dir, tc.file, tc.line); got != tc.want {
-			t.Errorf("editorFileTarget(%q, %q, %d) = %q, want %q", tc.dir, tc.file, tc.line, got, tc.want)
-		}
+	// aix accepts only plain paths, so a command for another path would
+	// not work. Such paths get no buttons. This also keeps shell
+	// metacharacters out of the commands.
+	for _, dir := range []string{"", "relative", `/tmp/a"><script>&x=1`, "/tmp/a b", "/tmp/a;rm", "/tmp/../etc"} {
+		t.Run("suppressed for "+dir, func(t *testing.T) {
+			var b strings.Builder
+			writeOpenButtons(&b, dir, "dir-open")
+			if b.Len() != 0 {
+				t.Errorf("want no output, got %q", b.String())
+			}
+		})
 	}
 }
 
@@ -137,10 +93,6 @@ func TestFirstChangedLine(t *testing.T) {
 // The editor links in the diff page heading open the checkout. The
 // heading of each file has links that open that file at its first change.
 func TestDiffPageEditorLinks(t *testing.T) {
-	saved := sshHost
-	defer func() { sshHost = saved }()
-	sshHost = "slop"
-
 	repo, wt := renameTestWorktree(t)
 	lines := "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n"
 	for _, name := range []string{"small.go", "big.go", "gone.txt"} {
@@ -171,9 +123,9 @@ func TestDiffPageEditorLinks(t *testing.T) {
 		t.Fatal("missing pillbar")
 	}
 	for _, want := range []string{
-		`class="toggle open-link" href="zed://ssh/slop` + wt + `"`,
-		`class="toggle open-link" href="vscode://vscode-remote/ssh-remote+slop` + wt + `"`,
-		`href="webdiff://ghostty?host=slop&amp;dir=`,
+		`class="toggle open-link" type="button" data-copy="aix open zed ` + wt + `"`,
+		`class="toggle open-link" type="button" data-copy="aix open code ` + wt + `"`,
+		`data-copy="aix ssh ` + wt + `"`,
 	} {
 		if !strings.Contains(toolbar, want) {
 			t.Errorf("page heading is missing %s", want)
@@ -181,10 +133,10 @@ func TestDiffPageEditorLinks(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		`class="file-open open-link" href="zed://ssh/slop` + wt + `/big.go:3"`,
-		`class="file-open open-link" href="vscode://vscode-remote/ssh-remote+slop` + wt + `/big.go:3"`,
-		`class="file-open open-link" href="zed://ssh/slop` + wt + `/small.go:5"`,
-		`class="file-open open-link" href="vscode://vscode-remote/ssh-remote+slop` + wt + `/small.go:5"`,
+		`data-copy="aix open zed ` + wt + `/big.go:3"`,
+		`data-copy="aix open code ` + wt + `/big.go:3"`,
+		`data-copy="aix open zed ` + wt + `/small.go:5"`,
+		`data-copy="aix open code ` + wt + `/small.go:5"`,
 	} {
 		if !strings.Contains(files, want) {
 			t.Errorf("file headings are missing %s", want)

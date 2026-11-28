@@ -1356,18 +1356,6 @@
     openActionsPage('/github/send',p);
   });
 
-  // Through the desktop client, the Zed, VS Code, and Ghostty links
-  // open the /open page of the client. That page makes the link with
-  // the ssh host of the client, and the user clicks it there.
-  if(ACTIONS)document.addEventListener('click',function(ev){
-    var a=ev.target.closest&&ev.target.closest('a.open-link[data-app]');
-    if(!a)return;
-    ev.preventDefault();
-    var p={app:a.dataset.app,dir:a.dataset.dir||''};
-    if(a.dataset.file){p.file=a.dataset.file;p.line=a.dataset.line||'1'}
-    openActionsPage('/open',p);
-  });
-
   // Commit message edits, on all screens. Save
   // changes the message of the commit and makes the commits after it
   // again, so they get new ids. For the working tree, save commits
@@ -2286,11 +2274,11 @@
   if(sendBtn)sendBtn.addEventListener('click',openCommentsModal);
 })();
 
-// Copy-to-clipboard for any [data-copy] element (repo/worktree rows on the
-// home page, the file-browser breadcrumb). Runs on every page, so it's
-// outside the diff-page IIFE above and doesn't reuse that flashStatus —
-// feedback is the glyph itself swapping to ✓ for a moment, which needs no
-// anchor element to position against.
+// Copy-to-clipboard for any [data-copy] element: the repo/worktree rows
+// on the home page, the file-browser breadcrumb, and the buttons that
+// copy aix commands (see cmd/aix). One listener on the document also
+// covers buttons that the page adds later. Feedback is a short toast
+// with the copied text, so the user sees the command before the paste.
 //
 // webdiff serves plain HTTP on a tailscale IP, which is not a secure
 // context, so navigator.clipboard is undefined here and the execCommand
@@ -2299,9 +2287,6 @@
 // textarea. We restore the previous selection afterwards so copying a path
 // doesn't clobber a selection the user was building in the diff.
 (function(){
-  var btns=document.querySelectorAll('[data-copy]');
-  if(!btns.length)return;
-
   function legacyCopy(text){
     var sel=window.getSelection();
     var prev=sel&&sel.rangeCount>0?sel.getRangeAt(0):null;
@@ -2322,28 +2307,28 @@
     return ok;
   }
 
-  Array.prototype.forEach.call(btns,function(btn){
+  var toast=null,hide=null;
+  function done(btn,text,ok){
+    btn.classList.toggle('copy-ok',ok);
+    if(!toast){toast=document.createElement('div');toast.className='copy-toast';document.body.appendChild(toast)}
+    toast.textContent=(ok?'copied: ':'cannot copy: ')+text;
+    toast.classList.toggle('copy-toast-err',!ok);
+    toast.hidden=false;
+    clearTimeout(hide);
+    hide=setTimeout(function(){toast.hidden=true;btn.classList.remove('copy-ok')},2500);
+  }
+
+  document.addEventListener('click',function(ev){
+    var btn=ev.target.closest&&ev.target.closest('[data-copy]');
+    if(!btn)return;
+    // On the home page the button sits next to a row-wide <a>; stop the
+    // event before it can reach any ancestor handler and navigate.
+    ev.preventDefault();ev.stopPropagation();
     var text=btn.getAttribute('data-copy');
-    var revert=null;
-    function done(ok){
-      var orig=btn.dataset.origLabel||(btn.dataset.origLabel=btn.textContent);
-      btn.textContent=ok?'✓':'✗';
-      btn.classList.toggle('copy-ok',ok);
-      clearTimeout(revert);
-      revert=setTimeout(function(){
-        btn.textContent=orig;
-        btn.classList.remove('copy-ok');
-      },1200);
+    if(navigator.clipboard&&navigator.clipboard.writeText){
+      navigator.clipboard.writeText(text).then(function(){done(btn,text,true)},function(){done(btn,text,legacyCopy(text))});
+      return;
     }
-    btn.addEventListener('click',function(ev){
-      // On the home page the button sits next to a row-wide <a>; stop the
-      // event before it can reach any ancestor handler and navigate.
-      ev.preventDefault();ev.stopPropagation();
-      if(navigator.clipboard&&navigator.clipboard.writeText){
-        navigator.clipboard.writeText(text).then(function(){done(true)},function(){done(legacyCopy(text))});
-        return;
-      }
-      done(legacyCopy(text));
-    });
-  });
+    done(btn,text,legacyCopy(text));
+  },true);
 })();
