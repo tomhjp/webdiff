@@ -14,8 +14,11 @@ out of date. If a doc and the code do not agree, the code is correct.
 - [worktrees.md](worktrees.md): managed worktrees.
 - [editor-links.md](editor-links.md): open a checkout in Zed, VS Code, or
   Ghostty.
-- [desktop-client.md](desktop-client.md): `webdiff client`, **send to github**,
-  and the VS Code extension.
+- [desktop-client.md](desktop-client.md): `webdiff client` and **send to
+  github**.
+- [aix.md](aix.md): `aix`, the laptop CLI that opens the web UI in an isolated
+  browser, pushes to GitHub, copies from GitHub, and posts reviews; and the VS
+  Code extension.
 - [agent-reviews.md](agent-reviews.md): agents add review comments to the
   diff page, and you send them.
 - [pull-requests.md](pull-requests.md): the pull request of each branch.
