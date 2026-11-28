@@ -29,6 +29,9 @@ const workstationsURL = "https://workstations.corp.ts.net/json"
 // endpoints of those controls are only on the client.
 const clientHeader = "X-Webdiff-Client"
 
+// githubReposUsage is the usage of the -github-repos flag.
+const githubReposUsage = "comma-separated GitHub repos that webdiff can push to and fetch from, as owner/name or owner/*, in addition to the repos in -repos-dir; the sandbox names the repo of a checkout, so webdiff refuses all other repos"
+
 // runClient is the desktop mode. It is a reverse proxy in front of a
 // remote webdiff sandbox, so the browser talks to the desktop, and the
 // desktop can add endpoints under /_local/ that use the credentials of
@@ -44,12 +47,18 @@ func runClient(args []string) error {
 	listenFlag := fs.String("listen", "", "comma-separated addresses to listen on; defaults to port 80 of each Tailscale IP of this device")
 	hostnameFlag := fs.String("hostname", "webdiff", "host name that the browser uses for the client, from an /etc/hosts entry")
 	githubURLFlag := fs.String("github-url", "git@github.com:{repo}.git", "URL to push to; {repo} is replaced with owner/name of the GitHub repo")
+	reposFlag := fs.String("github-repos", "", githubReposUsage)
+	reposDirFlag := fs.String("repos-dir", defaultReposDir(), reposDirUsage)
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: webdiff client [flags] [<sandbox-host[:port]>]")
 		fmt.Fprintln(fs.Output(), "  with no host, finds the LLM sandbox VM of the user")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	repos, err := parseRepoAllowlist(*reposFlag)
+	if err != nil {
 		return err
 	}
 	rest := fs.Args()
@@ -98,6 +107,8 @@ func runClient(args []string) error {
 		upstream:  upstream,
 		urlFormat: *githubURLFlag,
 		cacheDir:  defaultSendCacheDir(),
+		repos:     repos,
+		reposDir:  *reposDirFlag,
 	}
 
 	proxy := &httputil.ReverseProxy{
@@ -143,6 +154,11 @@ func runClient(args []string) error {
 		go func() { errCh <- srv.Serve(ln) }()
 	}
 	fmt.Printf("webdiff client on %s → %s\n", strings.Join(addrs, ", "), upstream)
+	if allowed := sender.allowlist(); len(allowed) == 0 {
+		fmt.Println("no GitHub repos are allowed: send to github is off; clone your repos into -repos-dir, or set -github-repos")
+	} else {
+		fmt.Printf("allowed GitHub repos: %s\n", strings.Join(allowed, ", "))
+	}
 	fmt.Printf("Open http://%s/ in your browser\n", *hostnameFlag)
 	return <-errCh
 }

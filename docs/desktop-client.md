@@ -53,16 +53,32 @@ adds two commands to the command palette of Remote-SSH windows:
   `git merge --ff-only`. It does not make merges or move a branch backward; if
   the two have diverged, merge or rebase on the sandbox.
 
+The extension sends to and fetches from only the repos that the client
+allows: the github.com repos of the checkouts in `~/ai` on the laptop, and the
+repos in `webdiff.githubRepos` (`owner/name` or `owner/*`). The remote host
+names the repo, and it is not trusted, so the extension refuses all other
+repos. The send
+also refuses the default branch of the GitHub repo, which it gets from GitHub.
+
 The extension runs `webdiff github {info,send,fetch} <ssh-host>:<path>` on the
-laptop. That reaches the checkout with `ssh`, not with the webdiff server:
-`git` fetches from and pushes to `<ssh-host>:<path>`. Thus the ssh host of the
-Remote-SSH window must also work with `ssh` in a shell. It uses the same bare
-repos as the client. It needs the same `webdiff` binary on the laptop as
-`webdiff client` does, from this version or later. To install the extension:
+laptop. That reaches the checkout with `ssh`, not
+with the webdiff server: `git` fetches from and pushes to `<ssh-host>:<path>`.
+Thus the ssh host of the Remote-SSH window must also work with `ssh` in a
+shell. Each ssh connection
+turns off agent, X11, and port forwarding, whatever `~/.ssh/config` says.
+
+In a Remote-SSH window, the extension shows a warning if
+`git.githubAuthentication`, `git.terminalAuthentication`, or
+`remote.autoForwardPorts` is on. With those settings, the remote host can get
+your GitHub token from VS Code, or open its ports on the laptop.
+
+The extension uses the same bare repos as the client. It needs the same
+`webdiff` binary on the laptop as `webdiff client` does, from this version or
+later. To install the extension:
 
 ```
 cd vscode && npx @vscode/vsce package --skip-license
-code --install-extension webdiff-github-0.0.1.vsix
+code --install-extension webdiff-github-0.0.2.vsix
 ```
 
 Install it on the laptop, not on the sandbox. Test the parts that do not use VS

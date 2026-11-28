@@ -16,7 +16,9 @@ func fakeSSH(t *testing.T) {
 	t.Helper()
 	// git knows the options of a program with the name "ssh".
 	prog := filepath.Join(t.TempDir(), "ssh")
+	// The script writes its arguments to $FAKESSH_LOG, if it is set.
 	script := `#!/bin/sh
+[ -n "$FAKESSH_LOG" ] && printf '%s\n' "$*" | head -n 1 >> "$FAKESSH_LOG"
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-o|-p|-l|-i) shift 2 ;;
@@ -71,6 +73,27 @@ func TestParseSSHInfo(t *testing.T) {
 // GitHub, and fetches it back, through ssh.
 func TestGitHubOverSSH(t *testing.T) {
 	fakeSSH(t)
+	sshLog := filepath.Join(t.TempDir(), "ssh.log")
+	t.Setenv("FAKESSH_LOG", sshLog)
+	// Each connection to the sandbox, from webdiff and from git, turns
+	// off all forwarding (see sshArgs).
+	defer func() {
+		b, err := os.ReadFile(sshLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) < 5 {
+			t.Errorf("only %d ssh connections", len(lines))
+		}
+		for _, l := range lines {
+			for _, want := range []string{"-a ", "-x ", "ForwardAgent=no", "ClearAllForwardings=yes", "ControlPath=none", "BatchMode=yes"} {
+				if !strings.Contains(l, want) {
+					t.Errorf("ssh %q has no %q", l, want)
+				}
+			}
+		}
+	}()
 	repo, git, shas := newTestRepo(t)
 	ctx := context.Background()
 	github := filepath.Join(filepath.Dir(filepath.Dir(repo)), "github")
@@ -138,9 +161,10 @@ func TestGitHubOverSSH(t *testing.T) {
 	s := &githubSender{
 		urlFormat: github + "/{repo}.git",
 		cacheDir:  t.TempDir(),
+		repos:     repoAllowlist{"owner/proj"},
 	}
 
-	info, err := checkoutInfo(ctx, src)
+	info, err := s.checkoutInfo(ctx, src)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,5 +255,40 @@ func TestGitHubOverSSH(t *testing.T) {
 
 	if _, err := s.fetchFromGitHub(ctx, src, "missing"); err == nil {
 		t.Errorf("fetch of a missing branch: no error")
+	}
+}
+
+// TestSSHTopMustContainDir makes sure that the sandbox cannot select
+// another directory to fetch from and push to.
+func TestSSHTopMustContainDir(t *testing.T) {
+	prog := filepath.Join(t.TempDir(), "ssh")
+	script := "#!/bin/sh\nprintf 'head abc\\ntop %s\\nbranch x\\nremote origin git@github.com:o/n.git\\n' \"$TOP\"\n"
+	if err := os.WriteFile(prog, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := sshProgram
+	sshProgram = prog
+	t.Cleanup(func() { sshProgram = old })
+	for top, ok := range map[string]bool{
+		"/home/u/repo":     true,
+		"/home/u":          true,
+		"/home/u/repo/sub": false,
+		"/home/u/rep":      false,
+		"/etc":             false,
+		"relative":         false,
+	} {
+		t.Setenv("TOP", top)
+		c := &sshCheckout{
+			host: "sandbox",
+			dir:  "/home/u/repo/sub/..",
+		}
+		c.dir = "/home/u/repo"
+		_, err := c.details(context.Background())
+		if (err == nil) != ok {
+			t.Errorf("top %q: err = %v, want ok %v", top, err, ok)
+		}
+		if ok && c.dir != top {
+			t.Errorf("top %q: dir = %q", top, c.dir)
+		}
 	}
 }

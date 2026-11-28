@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +19,35 @@ import (
 
 // sshProgram is the ssh command that sshCheckout uses. Tests change it.
 var sshProgram = "ssh"
+
+// sshArgs are the options of each ssh connection to the sandbox. The
+// sandbox is not trusted, so the connection gives it nothing of the
+// laptop, even if ~/.ssh/config tells ssh to do so: no agent, no X11,
+// no port forwards, no environment, and no shared connection that
+// could have forwarding on. Options on the command line come before the
+// options in ~/.ssh/config.
+var sshArgs = []string{
+	"-a",
+	"-x",
+	"-o", "ForwardAgent=no",
+	"-o", "ForwardX11=no",
+	"-o", "ClearAllForwardings=yes",
+	"-o", "ControlMaster=no",
+	"-o", "ControlPath=none",
+	"-o", "PermitLocalCommand=no",
+	"-o", "SendEnv=-*",
+	"-o", "BatchMode=yes",
+}
+
+// sshCommandLine returns ssh with sshArgs as one shell command line,
+// for GIT_SSH_COMMAND.
+func sshCommandLine() string {
+	parts := []string{shellQuote(sshProgram)}
+	for _, a := range sshArgs {
+		parts = append(parts, shellQuote(a))
+	}
+	return strings.Join(parts, " ")
+}
 
 // sshCheckout is a checkout on a host that the desktop reaches with
 // ssh, for example the sandbox of a VS Code Remote-SSH window. It does
@@ -43,6 +73,8 @@ func parseSSHCheckout(s string) (*sshCheckout, error) {
 	}, nil
 }
 
+func (c *sshCheckout) protocol() string { return "ssh" }
+
 func (c *sshCheckout) fetchURL() string {
 	// The scp form. git uses ssh for it, because there is no slash
 	// before the colon.
@@ -53,7 +85,8 @@ func (c *sshCheckout) fetchURL() string {
 // returns its output with no trailing space.
 func (c *sshCheckout) run(ctx context.Context, script string) (string, error) {
 	// ssh gives the command to the shell of the user on the host.
-	cmd := exec.CommandContext(ctx, sshProgram, "-o", "BatchMode=yes", "--", c.host, "cd "+shellQuote(c.dir)+" || exit\n"+script)
+	args := append(append([]string{}, sshArgs...), "--", c.host, "cd "+shellQuote(c.dir)+" || exit\n"+script)
+	cmd := exec.CommandContext(ctx, sshProgram, args...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -117,7 +150,14 @@ func (c *sshCheckout) details(ctx context.Context) (sshInfo, error) {
 		return sshInfo{}, err
 	}
 	if info.Top != "" {
-		c.dir = info.Top
+		// The sandbox reports the top directory, and git fetches
+		// from it, so it must be c.dir or a parent of it.
+		top := path.Clean(info.Top)
+		dir := path.Clean(c.dir)
+		if !strings.HasPrefix(info.Top, "/") || (top != dir && !strings.HasPrefix(dir, strings.TrimSuffix(top, "/")+"/")) {
+			return sshInfo{}, fmt.Errorf("the sandbox reported the top directory %q, which does not contain %q (a symlink in the path can cause this; open the real path)", info.Top, c.dir)
+		}
+		c.dir = top
 	}
 	return info, nil
 }
@@ -214,7 +254,9 @@ func (s *githubSender) fetchFromGitHub(ctx context.Context, src *sshCheckout, br
 	if err != nil {
 		return gitHubFetchResponse{}, fmt.Errorf("read the checkout on the sandbox: %w", err)
 	}
-	repo, err := gitHubRepo(info.Remote)
+	// The fetch uses the credentials of the laptop and gives the
+	// result to the sandbox, so the laptop selects the repo.
+	repo, err := s.allowedRepo(info.Remote)
 	if err != nil {
 		return gitHubFetchResponse{}, err
 	}
@@ -246,7 +288,7 @@ func (s *githubSender) fetchFromGitHub(ctx context.Context, src *sshCheckout, br
 	}
 	// The branch on GitHub can contain amended commits, so replace the
 	// remote-tracking ref, as git fetch does.
-	if _, err := c.git("-c", "push.negotiate=true", "push", "--quiet", src.fetchURL(), "+"+head+":"+res.Ref); err != nil {
+	if _, err := c.sandboxGit(src, "-c", "push.negotiate=true", "push", "--quiet", src.fetchURL(), "+"+head+":"+res.Ref); err != nil {
 		return gitHubFetchResponse{}, fmt.Errorf("push to the sandbox: %w", err)
 	}
 
@@ -301,13 +343,14 @@ type gitHubCommit struct {
 
 const maxInfoCommits = 50
 
-// checkoutInfo returns the gitHubCheckoutInfo of src.
-func checkoutInfo(ctx context.Context, src *sshCheckout) (gitHubCheckoutInfo, error) {
+// checkoutInfo returns the gitHubCheckoutInfo of src. The repo must be
+// in s.repos.
+func (s *githubSender) checkoutInfo(ctx context.Context, src *sshCheckout) (gitHubCheckoutInfo, error) {
 	d, err := src.details(ctx)
 	if err != nil {
 		return gitHubCheckoutInfo{}, err
 	}
-	repo, err := gitHubRepo(d.Remote)
+	repo, err := s.allowedRepo(d.Remote)
 	if err != nil {
 		return gitHubCheckoutInfo{}, err
 	}
@@ -376,6 +419,8 @@ func runGitHub(args []string) error {
 	fs := flag.NewFlagSet("github "+cmd, flag.ContinueOnError)
 	fs.Usage = usage(fs)
 	githubURL := fs.String("github-url", "git@github.com:{repo}.git", "URL of the GitHub repo; {repo} is replaced with owner/name of the GitHub repo")
+	reposFlag := fs.String("github-repos", "", githubReposUsage)
+	reposDirFlag := fs.String("repos-dir", defaultReposDir(), reposDirUsage)
 	branch := fs.String("branch", "", "name of the branch on GitHub")
 	head := fs.String("head", "", "with send: the SHA that HEAD must be")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -389,16 +434,22 @@ func runGitHub(args []string) error {
 	if err != nil {
 		return err
 	}
+	repos, err := parseRepoAllowlist(*reposFlag)
+	if err != nil {
+		return err
+	}
 	s := &githubSender{
 		urlFormat: *githubURL,
 		cacheDir:  defaultSendCacheDir(),
+		repos:     repos,
+		reposDir:  *reposDirFlag,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	var res any
 	switch cmd {
 	case "info":
-		res, err = checkoutInfo(ctx, src)
+		res, err = s.checkoutInfo(ctx, src)
 	case "send":
 		res, err = s.send(ctx, src, *branch, *head)
 	case "fetch":

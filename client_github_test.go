@@ -30,7 +30,7 @@ func TestGitHubRepo(t *testing.T) {
 			t.Errorf("gitHubRepo(%q) = %q, %v, want %q", tt.remote, got, err, tt.want)
 		}
 	}
-	for _, bad := range []string{"", "https://github.com/", "git@github.com:name"} {
+	for _, bad := range []string{"", "https://github.com/", "git@github.com:name", "git@github.com:../evil.git", "https://x/a/../..", "x:..%2f/y", "https://github.com/o/n%0a"} {
 		if got, err := gitHubRepo(bad); err == nil {
 			t.Errorf("gitHubRepo(%q) = %q, want an error", bad, got)
 		}
@@ -118,6 +118,7 @@ func TestSendToGitHub(t *testing.T) {
 		upstream:  upstream,
 		urlFormat: github + "/{repo}.git",
 		cacheDir:  t.TempDir(),
+		repos:     repoAllowlist{"owner/*"},
 	}
 	// A change in the working tree is not sent.
 	if err := os.WriteFile(filepath.Join(repo, "dirty"), []byte("x\n"), 0600); err != nil {

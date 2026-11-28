@@ -6,17 +6,62 @@
 // uses the git credentials of this computer, as the desktop client of
 // webdiff does. It runs "webdiff github", which reaches the checkout on
 // the remote host with ssh.
+//
+// The remote host (the sandbox) is not trusted (see docs/security.md in
+// webdiff). The user starts each action from the command palette.
+// "webdiff github" checks the GitHub repo against the checkouts in ~/ai
+// on this computer and webdiff.githubRepos.
+// Text from the sandbox goes through plain() before VS Code shows it.
 
 const vscode = require('vscode');
 const { execFile } = require('child_process');
-const { sshTarget, fetchMessage } = require('./target');
+const { plain, sshTarget, fetchMessage } = require('./target');
+
+/** @type {vscode.OutputChannel | undefined} */
+let output;
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
+  output = vscode.window.createOutputChannel('webdiff');
   context.subscriptions.push(
+    output,
     vscode.commands.registerCommand('webdiff.sendToGitHub', () => report(sendToGitHub())),
     vscode.commands.registerCommand('webdiff.fetchFromGitHub', () => report(fetchFromGitHub())),
   );
+  if (vscode.env.remoteName === 'ssh-remote') {
+    warnUnsafeSettings();
+  }
+}
+
+/**
+ * warnUnsafeSettings shows a warning if a setting lets the remote host
+ * use the credentials of this computer, or opens ports of the remote
+ * host on this computer.
+ */
+function warnUnsafeSettings() {
+  const unsafe = [];
+  if (vscode.workspace.getConfiguration('git').get('githubAuthentication', true)) {
+    unsafe.push('git.githubAuthentication');
+  }
+  if (vscode.workspace.getConfiguration('git').get('terminalAuthentication', true)) {
+    unsafe.push('git.terminalAuthentication');
+  }
+  if (vscode.workspace.getConfiguration('remote').get('autoForwardPorts', true)) {
+    unsafe.push('remote.autoForwardPorts');
+  }
+  if (unsafe.length === 0) {
+    return;
+  }
+  vscode.window
+    .showWarningMessage(
+      `webdiff: the remote host is not trusted. Turn off ${unsafe.join(', ')} in your user settings: they let the remote host use the credentials or the ports of this computer.`,
+      'Open Settings',
+    )
+    .then((v) => {
+      if (v) {
+        vscode.commands.executeCommand('workbench.action.openSettings', unsafe.map((k) => '@id:' + k).join(' '));
+      }
+    });
 }
 
 function deactivate() {}
@@ -29,7 +74,11 @@ async function report(p) {
     if (e instanceof Cancelled) {
       return;
     }
-    vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e));
+    // The message can have text from the sandbox. Show all of it in
+    // the output channel, and a plain form in the notification.
+    const msg = e instanceof Error ? e.message : String(e);
+    output?.appendLine(msg);
+    vscode.window.showErrorMessage(plain(msg));
   }
 }
 
@@ -85,11 +134,14 @@ function webdiff(title, args) {
   const cfg = vscode.workspace.getConfiguration('webdiff');
   const program = cfg.get('path', 'webdiff') || 'webdiff';
   const githubURL = cfg.get('githubURL', '');
+  /** @type {string[]} */
+  const repos = cfg.get('githubRepos', []);
   const sub = args[0];
   const rest = args.slice(1);
   if (githubURL) {
     rest.unshift('-github-url', githubURL);
   }
+  rest.unshift('-github-repos', repos.join(','));
   return vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
@@ -116,7 +168,12 @@ function webdiff(title, args) {
                 reject(new Error(`Cannot find ${program}. Install webdiff on this computer, or set webdiff.path.`));
                 return;
               }
-              reject(new Error(String(stderr).trim() || err.message));
+              const msg = String(stderr).trim() || err.message;
+              if (msg.includes('-github-repos')) {
+                reject(new Error(`${msg} (or set webdiff.githubRepos in the settings of VS Code)`));
+                return;
+              }
+              reject(new Error(msg));
               return;
             }
             try {
@@ -160,6 +217,10 @@ async function askBranch(prompt, value, validate) {
 async function sendToGitHub() {
   const target = await pickTarget();
   const info = await webdiff('webdiff: reading the checkout', ['info', target]);
+  // webdiff checked repo against its allowlist. The other fields
+  // come from the sandbox.
+  info.main = plain(info.main);
+  info.branch = plain(info.branch);
   if (info.mainRef && info.count === 0) {
     throw new Error(`There are no commits after ${info.main}. Commit the changes first.`);
   }
@@ -171,15 +232,15 @@ async function sendToGitHub() {
   // GitHub, and the working tree is not sent.
   let detail = '';
   if (info.mainRef) {
-    const lines = info.commits.map((/** @type {any} */ c) => `${c.sha.slice(0, 10)} ${c.subject}`);
+    const lines = info.commits.map((/** @type {any} */ c) => `${plain(c.sha).slice(0, 10)} ${plain(c.subject)}`);
     if (info.count > lines.length) {
       lines.push(`... and ${info.count - lines.length} more`);
     }
     detail = lines.join('\n');
   } else {
-    detail = `HEAD is ${info.head.slice(0, 10)}. There is no ${info.main} branch to compare with.`;
+    detail = `HEAD is ${plain(info.head).slice(0, 10)}. There is no ${info.main} branch to compare with.`;
   }
-  detail += '\n\nThis replaces the branch on GitHub. Changes that are not committed are not sent.';
+  detail += '\n\nThe commits are as the remote host reports them. This replaces the branch on GitHub. Changes that are not committed are not sent.';
   const n = info.mainRef ? `${info.count} commit${info.count === 1 ? '' : 's'}` : 'HEAD';
   const ok = await vscode.window.showInformationMessage(
     `Send ${n} to ${info.repo} branch ${branch}?`,
@@ -204,7 +265,7 @@ async function sendToGitHub() {
     target,
   ]);
   const open = await vscode.window.showInformationMessage(
-    `Sent ${res.head.slice(0, 10)} to ${res.repo} branch ${res.branch}.`,
+    `Sent ${plain(res.head).slice(0, 10)} to ${plain(res.repo)} branch ${plain(res.branch)}.`,
     'Open on GitHub',
   );
   if (open) {
@@ -215,7 +276,7 @@ async function sendToGitHub() {
 async function fetchFromGitHub() {
   const target = await pickTarget();
   const info = await webdiff('webdiff: reading the checkout', ['info', target]);
-  const branch = await askBranch(`Fetch from ${info.repo}`, info.branch);
+  const branch = await askBranch(`Fetch from ${info.repo}`, plain(info.branch));
   const res = await webdiff(`webdiff: fetching ${branch} from GitHub`, ['fetch', '-branch', branch, target]);
   const msg = fetchMessage(res);
   if (msg.warn) {

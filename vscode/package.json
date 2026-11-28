@@ -2,7 +2,7 @@
   "name": "webdiff-github",
   "displayName": "webdiff: GitHub sync",
   "description": "Send the branch of a Remote-SSH checkout to GitHub, and fetch it back, with the git credentials of this computer.",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "publisher": "tomhjp",
   "private": true,
   "license": "UNLICENSED",
@@ -52,6 +52,14 @@
           "type": "string",
           "default": "webdiff",
           "description": "Path of the webdiff program on this computer."
+        },
+        "webdiff.githubRepos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "More GitHub repos that webdiff can send to and fetch from, as owner/name or owner/*. webdiff already allows the github.com repos of the checkouts in ~/ai on this computer. The remote host names the repo of a checkout, and it is not trusted, so webdiff refuses all other repos."
         },
         "webdiff.githubURL": {
           "type": "string",

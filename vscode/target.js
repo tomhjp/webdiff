@@ -49,6 +49,25 @@ function sshTarget(uri) {
 }
 
 /**
+ * plain returns text from the sandbox in a form that VS Code shows as
+ * plain text. VS Code notifications render Markdown links such as
+ * [text](command:x), and the sandbox is not trusted, so plain removes
+ * the brackets of links and keeps one line of a reasonable length.
+ *
+ * @param {unknown} text
+ * @returns {string}
+ */
+function plain(text) {
+  let s = String(text ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/[\[\]]/g, (c) => (c === '[' ? '(' : ')'));
+  if (s.length > 300) {
+    s = s.slice(0, 300) + '…';
+  }
+  return s.trim();
+}
+
+/**
  * shortRef returns the short name of a ref, for example "origin/x"
  * for "refs/remotes/origin/x".
  *
@@ -66,6 +85,14 @@ function shortRef(ref) {
  * @returns {{text: string, warn: boolean}}
  */
 function fetchMessage(res) {
+  res = {
+    ...res,
+    branch: plain(res.branch),
+    head: plain(res.head),
+    ref: plain(res.ref),
+    checkout: plain(res.checkout),
+    error: plain(res.error),
+  };
   const sha = res.head.slice(0, 10);
   const ref = shortRef(res.ref);
   switch (res.result) {
@@ -108,6 +135,7 @@ function fetchMessage(res) {
 }
 
 module.exports = {
+  plain,
   sshTarget,
   shortRef,
   fetchMessage,

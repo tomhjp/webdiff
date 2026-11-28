@@ -42,3 +42,11 @@ test('fetchMessage', () => {
   assert.match(fetchMessage({ ...res, result: 'other-branch', checkout: '' }).text, /detached HEAD/);
   assert.match(fetchMessage({ ...res, result: 'merge-failed', error: 'boom' }).text, /boom$/);
 });
+
+test('plain removes Markdown links and control characters', () => {
+  const { plain } = require('./target');
+  assert.strictEqual(plain('see [here](command:workbench.action.terminal.new)'), 'see (here)(command:workbench.action.terminal.new)');
+  assert.strictEqual(plain('a\nb\u001b[31m'), 'a b (31m');
+  assert.strictEqual(plain(undefined), '');
+  assert.strictEqual(plain('x'.repeat(400)).length, 301);
+});
