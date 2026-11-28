@@ -160,19 +160,7 @@ func gitHubComRepo(remote string) (string, bool) {
 	return strings.ToLower(repo), true
 }
 
-// gitHubSendRequest is the body of POST /_local/github/send.
-type gitHubSendRequest struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-	// Branch is the name of the branch on GitHub.
-	Branch string `json:"branch"`
-	// Head is the SHA of HEAD that the diff page showed. The send
-	// fails if HEAD is different, so that only reviewed commits go to
-	// GitHub.
-	Head string `json:"head"`
-}
-
-// gitHubSendResponse is the response of POST /_local/github/send.
+// gitHubSendResponse is the result of a send.
 type gitHubSendResponse struct {
 	// Repo is the owner/name of the GitHub repo.
 	Repo   string `json:"repo"`
@@ -181,30 +169,6 @@ type gitHubSendResponse struct {
 	// CompareURL is the GitHub page that compares the branch with the
 	// main branch.
 	CompareURL string `json:"compareURL"`
-}
-
-func (s *githubSender) handleSend(w http.ResponseWriter, r *http.Request) {
-	var req gitHubSendRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad JSON: "+err.Error(), nil)
-		return
-	}
-	// Pushing a large repo for the first time can take a long time.
-	// Do not stop when the browser goes away, because then the next
-	// send must do the same work again.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Minute)
-	defer cancel()
-	src := &httpCheckout{
-		upstream: s.upstream,
-		kind:     req.Kind,
-		name:     req.Name,
-	}
-	res, err := s.send(ctx, src, req.Branch, req.Head)
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error(), nil)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
 }
 
 // checkout is a checkout on the sandbox that the sender can read.

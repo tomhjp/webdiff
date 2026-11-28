@@ -1,40 +1,95 @@
 # Desktop client
 
 `webdiff client` runs on your laptop. It is a reverse proxy in front of the
-webdiff on the sandbox, and it adds the controls that need the credentials of
-the laptop. All other pages work the same as on the sandbox.
+webdiff on the sandbox. It also has an *actions server*, which does the actions
+that need the credentials of the laptop. All other pages work the same as on the
+sandbox. Read [security.md](security.md) for the reasons for this design.
 
 ```
-webdiff client [-hostname=webdiff] [-listen=<addr>,...] [-github-url='git@github.com:{repo}.git'] [<sandbox-host[:port]>]
+webdiff client [-repos-dir=~/ai] [-github-repos=<owner/name|owner/*>,...] [-ssh-host=<alias>] [-hostname=webdiff] [-listen=<addr>,...] [-actions-port=<port>] [-github-url='git@github.com:{repo}.git'] [<sandbox-host[:port]>]
 ```
 
 With no host, the client finds your LLM sandbox VM. With no port, it uses port
-80 of the sandbox. By default the client listens on port 80 of each Tailscale IP
-of the laptop. These are not the wildcard address, so on macOS the client needs
-no privileges for port 80. Add an `/etc/hosts` entry for the Tailscale IPv4
-address of the laptop (`tailscale ip -4`), and then open http://webdiff/:
+80 of the sandbox. By default the client listens on 127.0.0.1:8080, and the
+actions server listens on 127.0.0.1:8081 (`-actions-port`, or the port of each
+`-listen` address plus 1). The client refuses wildcard addresses in `-listen`.
+Ports below 1024 need privileges on a specific address, also on macOS.
+
+The client accepts only the host name in `-hostname` (default `webdiff`). Add
+it to `/etc/hosts`, and then open http://webdiff:8080/:
 
 ```
-100.x.y.z webdiff
+127.0.0.1 webdiff
 ```
 
-The client accepts only connections from the laptop itself and only the host
-names that it listens on, and `/_local/` accepts only same-origin JSON
-requests.
+Do not use http://localhost:8080/ or http://127.0.0.1:8080/: the client refuses
+them. Browsers treat `localhost` and loopback addresses as secure contexts. In
+a secure context, a page can install a service worker, which stays in the
+browser and controls the later pages of that origin. Content from the sandbox
+could then control `localhost:8081` (the actions server), or the origin of
+another program that you run on `localhost:8080` later. The browser decides
+from the host name in the URL, not from the address, so `webdiff` is not a
+secure context. For the same reason, `-hostname` cannot be `localhost`, a
+`.localhost` name, or a loopback address.
 
-Through the client, the diff page has a **send to github** button. It asks for
-the name of the branch on GitHub, with the current branch as the default. The
-client then fetches the commits of the branch, up to HEAD, from the sandbox,
-pushes them to that branch on GitHub, and opens the GitHub page that compares
-the branch with main. It replaces the branch on GitHub if it is there already.
-It does not send the working tree; to send those changes, commit them first
-(see [Selecting changes](selecting-changes.md)). If HEAD changed after the page
-loaded, the send stops. The client pushes from a bare repo at
+The client accepts only connections from the laptop itself. It starts only if
+it can listen on all its ports. Do not let another program use the actions
+port: for example, VS Code can forward ports of the sandbox to the laptop (see
+below).
+
+## The actions server
+
+The pages on http://webdiff:8080/ come from the sandbox, and the sandbox is not
+trusted. Thus those pages cannot do actions on the laptop. They can only open a
+page of the actions server (http://webdiff:8081/) in a new tab. The client makes
+that page itself. It shows what the action will do, and the action starts only
+when you click its button. The button works only after the page has had the
+focus for a short time. Results and errors show only on that page.
+
+- The client sends only to the GitHub repos that you have on the laptop: the
+  github.com remotes of the git checkouts in `-repos-dir` (default `~/ai`),
+  for example `~/ai/corp` with the remote `git@github.com:tailscale/corp.git`.
+  It finds the remotes with `git remote -v`, so `url.<base>.insteadOf` works.
+  It looks again each minute, so a new clone counts. `-github-repos` adds more
+  repos, as `owner/name` or `owner/*`. The sandbox names the repo of a
+  checkout, so the client refuses all other repos. At start, the client shows
+  the list. Do not sync `-repos-dir` with the sandbox: then the sandbox could
+  add repos to the list.
+- `-ssh-host` is how the laptop reaches the sandbox with ssh, for example an
+  `~/.ssh/config` alias. The Zed, VS Code, and Ghostty links use it. The
+  default is the host of the sandbox.
+
+## Send to GitHub
+
+Through the client, the diff page has a **send to github** button. It opens
+the send page of the actions server. That page shows the GitHub repo, the
+commit, and the commits as the sandbox reports them, and asks for the name of
+the branch on GitHub, with the current branch as the default. When you click
+**Send to GitHub**, the client fetches the commits of the branch, up to HEAD,
+from the sandbox, and pushes them to that branch on GitHub. The result page
+links to the GitHub page that compares the branch with the default branch. The
+send replaces the branch on GitHub if it is there already. The client refuses
+to send to the default branch of the GitHub repo (it asks GitHub for it), and
+to `main` and `master`. It does not send the working tree; to send those
+changes, commit them first (see [Selecting changes](selecting-changes.md)). If
+HEAD changed after the page loaded, the send stops.
+
+The client pushes from a bare repo at
 `<user cache dir>/webdiff/send/<owner>/<repo>.git`, not from your checkouts.
 The repo stays between sends, so each send transfers only the new objects. It
 is safe to delete. The GitHub repo is the last two segments of the path of the
 sandbox remote URL, so a GitHub mirror or proxy also works. `-github-url` sets
-the URL to push to.
+the URL to push to. When the client fetches from the sandbox, git does not use
+your credential helpers and does not follow redirects.
+
+## Editor links
+
+Through the client, the Zed, VS Code, and Ghostty links of the sandbox pages
+open the open page of the actions server. It makes the link from `-ssh-host`
+and the path, and you click it there. You can let the browser always open
+these apps from http://webdiff:8081/. **Do not** let the browser always open
+them from http://webdiff:8080/ or from the sandbox: a page from the sandbox can open
+such a link with no click.
 
 ## VS Code extension
 

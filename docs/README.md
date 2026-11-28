@@ -4,6 +4,8 @@
 code, and nobody has fully reviewed them. They can be wrong, incomplete, or
 out of date. If a doc and the code do not agree, the code is correct.
 
+- [security.md](security.md): the security model. All changes must obey
+  it.
 - [install.md](install.md): install webdiff, and its flags.
 - [sessions.md](sessions.md): agent sessions in Rex or tmux, and more than one
   agent for each checkout.

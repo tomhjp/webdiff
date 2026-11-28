@@ -166,7 +166,7 @@ func TestMoreMenuOtherSessions(t *testing.T) {
 		})
 		t.Run(fmt.Sprintf("stream n=%d", tc.n), func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeStreamPage(t.Context(), w, "%0", ref.url, "pane", checkoutSessionName(wt, tc.n), "")
+			writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", ref.url, "pane", checkoutSessionName(wt, tc.n), "")
 			m := menu(t, w.Body.String())
 			for _, s := range tc.want {
 				if !strings.Contains(m, s) {

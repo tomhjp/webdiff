@@ -1,3 +1,13 @@
+# Security model
+
+Read `docs/security.md` before you change code that runs on the laptop
+(`webdiff client`, `webdiff github`, `vscode/`, the URL handler), code that
+reads data from the sandbox, or code that opens a listener. Summary: the
+sandbox is not trusted. The laptop can read from the sandbox, but the sandbox
+must never cause an action on the laptop or with laptop credentials. The
+server listens only on Tailscale, with the identity of the node and an owner
+check. The sandbox never gets secrets.
+
 # Repo layout on disk
 
 `rootDir` is the code directory webdiff serves (`~/ai` on the deployed host).

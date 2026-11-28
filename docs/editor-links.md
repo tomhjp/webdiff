@@ -38,6 +38,13 @@ URL, so it treats its input as hostile.
 
 All three links are hidden below 900px: their schemes do not resolve on iOS.
 
+The links come from the sandbox, and the sandbox is not trusted (see
+[security.md](security.md)). A page from the sandbox can open such a link with
+no click. Thus do not let the browser always open these apps from the sandbox.
+Through `webdiff client`, the links open a page of the client in place of the
+app. The client makes the link from its own `-ssh-host`, and you click it there
+(see [desktop-client.md](desktop-client.md#editor-links)).
+
 The three marks are traced from the apps' own icons into `assets/icons.svg` as a
 `<symbol>` sprite, inlined once per page and referenced with `<use>`. They're a
 few KB of path data each, which is too much to repeat on every home page row.

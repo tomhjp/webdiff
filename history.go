@@ -616,7 +616,7 @@ func renderHistoryList(w http.ResponseWriter, kind, name string) {
 	if len(metas) == 0 {
 		body.WriteString(`<p class="empty">No session history yet.</p>`)
 	}
-	writePage(w, body.String())
+	writePage(w, nil, body.String())
 }
 
 // renderHistoryEntry renders one archived session's scrollback, using
@@ -690,5 +690,5 @@ func renderHistoryEntry(w http.ResponseWriter, ctx context.Context, id string) {
 		}
 	}
 	body.WriteString(`</div></div>`)
-	writePage(w, body.String())
+	writePage(w, nil, body.String())
 }

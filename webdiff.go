@@ -878,7 +878,7 @@ func renderHome(w http.ResponseWriter, r *http.Request) {
 		writeSectionEnd(&body)
 	}
 
-	writePage(w, body.String())
+	writePage(w, r, body.String())
 }
 
 // checkoutSessionRows prepares the session rows that show below the
@@ -1352,6 +1352,12 @@ func writeHomeWorktreeForm(b *strings.Builder, id string, target repostats.Targe
 // deploy/install-url-handler.sh. None resolve on iOS, so .open-link hides
 // them below 900px.
 //
+// Each link also has data-app, data-dir, and for a file data-file and
+// data-line. Through the desktop client, app.js uses them to open the
+// /open page of the client in place of the custom scheme. That page
+// makes the link itself, with the ssh host of the client, and the user
+// must click it there (see docs/security.md).
+//
 // Without an sshHost there's no host to name, and we'd rather emit nothing
 // than a link that can't connect.
 func writeOpenButtons(b *strings.Builder, dir, cls string) {
@@ -1359,11 +1365,12 @@ func writeOpenButtons(b *strings.Builder, dir, cls string) {
 		return
 	}
 	short := tildePath(dir)
-	writeEditorLinks(b, dir, short, cls)
+	data := openLinkData(dir, "", 0)
+	writeEditorLinks(b, dir, short, cls, data)
 	ghostty := template.HTMLEscapeString("webdiff://ghostty?host=" +
 		url.QueryEscape(sshHost) + "&dir=" + url.QueryEscape(dir))
-	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open a shell in %s">%s</a>`,
-		cls, ghostty, template.HTMLEscapeString(short), icon("icon-ghostty"))
+	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open a shell in %s" data-app="ghostty"%s>%s</a>`,
+		cls, ghostty, template.HTMLEscapeString(short), data, icon("icon-ghostty"))
 }
 
 // writeFileOpenLinks emits links that open file at line in Zed and VS
@@ -1376,22 +1383,32 @@ func writeFileOpenLinks(b *strings.Builder, dir, file string, line int) {
 	// The wrapper is one item of the flex <summary>, so the gap between
 	// the two links is smaller than the gap between the summary items.
 	b.WriteString(`<span class="file-open-links open-link">`)
-	writeEditorLinks(b, editorFileTarget(dir, file, line), file, "file-open")
+	writeEditorLinks(b, editorFileTarget(dir, file, line), file, "file-open", openLinkData(dir, file, max(line, 1)))
 	b.WriteString(`</span>`)
+}
+
+// openLinkData returns the data attributes of an open link for app.js.
+func openLinkData(dir, file string, line int) string {
+	s := ` data-dir="` + template.HTMLEscapeString(dir) + `"`
+	if file != "" {
+		s += ` data-file="` + template.HTMLEscapeString(file) + `" data-line="` + strconv.Itoa(line) + `"`
+	}
+	return s
 }
 
 // writeEditorLinks emits the Zed and VS Code links that open target
 // over SSH. target is an absolute path, with an optional ":line"
-// suffix. name is the text that the link titles use for target.
-func writeEditorLinks(b *strings.Builder, target, name, cls string) {
+// suffix. name is the text that the link titles use for target. data
+// are the data attributes from openLinkData.
+func writeEditorLinks(b *strings.Builder, target, name, cls, data string) {
 	// target is absolute, so it supplies the separator after the host.
 	zed := template.HTMLEscapeString("zed://ssh/" + sshHost + target)
 	vscode := template.HTMLEscapeString("vscode://vscode-remote/ssh-remote+" + sshHost + target)
 	name = template.HTMLEscapeString(name)
-	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open %s in Zed">%s</a>`,
-		cls, zed, name, icon("icon-zed"))
-	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open %s in VS Code">%s</a>`,
-		cls, vscode, name, icon("icon-vscode"))
+	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open %s in Zed" data-app="zed"%s>%s</a>`,
+		cls, zed, name, data, icon("icon-zed"))
+	fmt.Fprintf(b, `<a class="%s open-link" href="%s" title="open %s in VS Code" data-app="vscode"%s>%s</a>`,
+		cls, vscode, name, data, icon("icon-vscode"))
 }
 
 // editorFileTarget returns the editor link target for line of file.
@@ -1893,8 +1910,8 @@ func renderRepo(w http.ResponseWriter, r *http.Request, ref repoRef) {
 
 	// desktop tells that the page comes through the desktop client
 	// (see runClient). Only then does the page show "send to github",
-	// which needs the client.
-	desktop := r.Header.Get(clientHeader) != ""
+	// which links to the actions server of the client.
+	desktop := clientActionsBase(r) != ""
 
 	// Which agent this page's copy names. A running session wins — it's
 	// a fact, not a preference — otherwise it's the `?agent=` the spawn
@@ -2062,7 +2079,7 @@ func renderRepo(w http.ResponseWriter, r *http.Request, ref repoRef) {
 			emptyMsg = selectionErr.Error()
 		}
 		fmt.Fprintf(&body, `<p class="empty">%s</p>`, template.HTMLEscapeString(emptyMsg))
-		writePageForAgent(w, body.String(), pageAgent)
+		writePageForAgent(w, r, body.String(), pageAgent)
 		return
 	}
 
@@ -2138,17 +2155,39 @@ func renderRepo(w http.ResponseWriter, r *http.Request, ref repoRef) {
 		body.WriteString(`</div></div></details>`)
 	}
 
-	writePageForAgent(w, body.String(), pageAgent)
+	writePageForAgent(w, r, body.String(), pageAgent)
 }
 
-func writePage(w http.ResponseWriter, body string) {
-	writePageForAgent(w, body, agentName)
+func writePage(w http.ResponseWriter, r *http.Request, body string) {
+	writePageForAgent(w, r, body, agentName)
 }
+
+// clientActionsBase returns the base URL of the actions server of the
+// desktop client (see runClient), from the header that the client adds
+// to each request, or "" if the request does not come through a client.
+// The pages use it only for links to the actions server, which makes
+// its own checks.
+func clientActionsBase(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	v := r.Header.Get(clientHeader)
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme != "http" || !actionsHostRE.MatchString(u.Host) || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	return "http://" + u.Host
+}
+
+// actionsHostRE matches the host and port of the actions server: a
+// host name, an IPv4 address, or an IPv6 address in brackets.
+var actionsHostRE = regexp.MustCompile(`^([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$`)
 
 // writePageForAgent renders the page with data-agent-name set to agent
 // rather than the global default, so client-side copy on a page tied to
 // a live session names the agent actually running there.
-func writePageForAgent(w http.ResponseWriter, body, agent string) {
+func writePageForAgent(w http.ResponseWriter, r *http.Request, body, agent string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	data := struct {
 		StyleCSS    template.CSS
@@ -2157,6 +2196,7 @@ func writePageForAgent(w http.ResponseWriter, body, agent string) {
 		IconSprite  template.HTML
 		Body        template.HTML
 		AgentName   string
+		Actions     string
 	}{
 		StyleCSS:    template.CSS(styleCSS),
 		Xterm256CSS: template.CSS(xterm256),
@@ -2164,6 +2204,7 @@ func writePageForAgent(w http.ResponseWriter, body, agent string) {
 		IconSprite:  template.HTML(iconSprite),
 		Body:        template.HTML(body),
 		AgentName:   agent,
+		Actions:     clientActionsBase(r),
 	}
 	if err := pageTmpl.Execute(w, data); err != nil {
 		// Header is already written; logging is the best we can do.
@@ -2291,7 +2332,7 @@ func renderRepoStreamPage(w http.ResponseWriter, r *http.Request) {
 	if liveAgent == "" {
 		liveAgent = r.URL.Query().Get("agent")
 	}
-	writeStreamPage(r.Context(), w, paneID, ref.url, "", session, liveAgent)
+	writeStreamPage(r, w, paneID, ref.url, "", session, liveAgent)
 }
 
 // renderArbitraryPanePage is the streaming view for panes that
@@ -2310,10 +2351,10 @@ func renderArbitraryPanePage(w http.ResponseWriter, r *http.Request) {
 	}
 	session, agent, err := paneSession(r.Context(), paneID)
 	if err != nil {
-		writeStreamPage(r.Context(), w, paneID, "", paneID, "", "")
+		writeStreamPage(r, w, paneID, "", paneID, "", "")
 		return
 	}
-	writeStreamPage(r.Context(), w, paneID, paneRepoURL(session), session, session, agent)
+	writeStreamPage(r, w, paneID, paneRepoURL(session), session, session, agent)
 }
 
 // writeStreamPage derives the heading from repoURL (so the title is the
@@ -2321,7 +2362,7 @@ func renderArbitraryPanePage(w http.ResponseWriter, r *http.Request) {
 // point routed us here. fallbackTitle is only used for arbitrary panes
 // that don't resolve to a known repo. liveAgent is the agent detected
 // in the pane, "" when it isn't one we recognise.
-func writeStreamPage(ctx context.Context, w http.ResponseWriter, paneID, repoURL, fallbackTitle, session, liveAgent string) {
+func writeStreamPage(r *http.Request, w http.ResponseWriter, paneID, repoURL, fallbackTitle, session, liveAgent string) {
 	title := strings.Trim(repoURL, "/")
 	if title == "" {
 		title = fallbackTitle
@@ -2357,7 +2398,7 @@ func writeStreamPage(ctx context.Context, w http.ResponseWriter, paneID, repoURL
 	// A checkout gets the same first row as the diff page. A pane that
 	// is not in a known checkout shows only its name.
 	if hasRef {
-		writeHeadingTitleRow(ctx, &body, ref, cachedStats(ref))
+		writeHeadingTitleRow(r.Context(), &body, ref, cachedStats(ref))
 	} else {
 		body.WriteString(`<div class="page-heading-row"><span class="branch">`)
 		writeTitle(&body, title, dir)
@@ -2383,7 +2424,7 @@ func writeStreamPage(ctx context.Context, w http.ResponseWriter, paneID, repoURL
 		writeWorktreeNewButton(&body)
 		writeNewAgentButton(&body, ref.url, pageAgent)
 		// The other running sessions of the checkout.
-		writeOtherSessionLinks(&body, ref.url, sessionN, liveCheckoutSessions(ctx, ref.abs))
+		writeOtherSessionLinks(&body, ref.url, sessionN, liveCheckoutSessions(r.Context(), ref.abs))
 		if worktreeName != "" {
 			writeWorktreeRenameButton(&body, worktreeName, dir)
 		}
@@ -2485,7 +2526,7 @@ func writeStreamPage(ctx context.Context, w http.ResponseWriter, paneID, repoURL
 	body.WriteString(`<button class="toggle stream-send" type="button" id="pane-send">send</button>`)
 	body.WriteString(`</div>`)
 	body.WriteString(`</div>`)
-	writePageForAgent(w, body.String(), pageAgent)
+	writePageForAgent(w, r, body.String(), pageAgent)
 }
 
 // computeXterm256CSS emits per-index .term-fgxN / .term-bgxN rules for

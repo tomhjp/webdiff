@@ -232,7 +232,7 @@ func renderFileDir(w http.ResponseWriter, ref repoRef, subpath, abs string) {
 		body.WriteString(`<p class="empty">(empty directory)</p>`)
 	}
 	body.WriteString(`</div>`)
-	writePage(w, body.String())
+	writePage(w, nil, body.String())
 }
 
 // renderFileContent renders a regular file via chroma, or — for
@@ -299,7 +299,7 @@ func renderFileContent(w http.ResponseWriter, r *http.Request, ref repoRef, subp
 		return
 	}
 	body.WriteString(`</div></div>`)
-	writePage(w, body.String())
+	writePage(w, nil, body.String())
 }
 
 // renderMarkdownFile serves the rendered-prose view of a markdown file.
@@ -322,7 +322,7 @@ func renderMarkdownFile(w http.ResponseWriter, ref repoRef, subpath string, src 
 	body.WriteString(`<div class="md-body">`)
 	body.Write(html.Bytes())
 	body.WriteString(`</div>`)
-	writePage(w, body.String())
+	writePage(w, nil, body.String())
 }
 
 // renderFilePlaceholder is the bail-out view for files we won't tokenise
@@ -335,7 +335,7 @@ func renderFilePlaceholder(w http.ResponseWriter, ref repoRef, subpath, msg stri
 		raw: true,
 	})
 	fmt.Fprintf(&body, `<p class="empty">%s</p>`, template.HTMLEscapeString(msg))
-	writePage(w, body.String())
+	writePage(w, nil, body.String())
 }
 
 // serveRawFile streams a file as-is. http.DetectContentType handles the

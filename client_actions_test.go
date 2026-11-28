@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -179,6 +181,168 @@ func TestSendChecksTargetOnLaptop(t *testing.T) {
 	}
 	if f.githubRef("refs/heads/tomhjp/y") != "" {
 		t.Errorf("a repo that is not allowed changed")
+	}
+}
+
+func TestActionsServerSend(t *testing.T) {
+	f := newSendFixture(t)
+	a, err := newActionsServer(f.sender, f.upstream, "slop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := a.handler()
+	head := f.shas[2]
+
+	// A GET shows the page, and does not send.
+	r := httptest.NewRequest(http.MethodGet, "http://webdiff:8081/github/send?kind=repos&name=proj&branch=tomhjp/feature&head="+head, nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	page := w.Body.String()
+	if w.Code != http.StatusOK || !strings.Contains(page, "owner/proj") || !strings.Contains(page, a.token) || !strings.Contains(page, "add c") {
+		t.Fatalf("send page: %d: %s", w.Code, page)
+	}
+	if got := w.Header().Get("Content-Security-Policy"); !strings.Contains(got, "frame-ancestors 'none'") || !strings.Contains(got, "form-action 'self'") {
+		t.Errorf("CSP = %q", got)
+	}
+	if w.Header().Get("X-Frame-Options") != "DENY" || w.Header().Get("Cross-Origin-Opener-Policy") != "same-origin" {
+		t.Errorf("headers = %v", w.Header())
+	}
+	if f.githubRef("refs/heads/tomhjp/feature") != "" {
+		t.Fatalf("GET sent the branch")
+	}
+
+	post := func(origin, site, token string) *httptest.ResponseRecorder {
+		form := url.Values{
+			"token":  {token},
+			"kind":   {"repos"},
+			"name":   {"proj"},
+			"branch": {"tomhjp/feature"},
+			"head":   {head},
+		}
+		r := httptest.NewRequest(http.MethodPost, "http://webdiff:8081/github/send", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for _, tc := range []struct {
+		name, origin, site, token string
+	}{
+		{"no origin", "", "", a.token},
+		{"proxy origin", "http://webdiff", "same-site", a.token},
+		{"other site", "http://evil.example", "cross-site", a.token},
+		{"no token", "http://webdiff:8081", "same-origin", ""},
+		{"bad token", "http://webdiff:8081", "same-origin", "x" + a.token[1:]},
+		{"spoofed origin", "http://webdiff:8081", "same-site", a.token},
+	} {
+		if w := post(tc.origin, tc.site, tc.token); w.Code != http.StatusForbidden {
+			t.Errorf("%s: status %d", tc.name, w.Code)
+		}
+		if f.githubRef("refs/heads/tomhjp/feature") != "" {
+			t.Fatalf("%s: sent the branch", tc.name)
+		}
+	}
+	w = post("http://webdiff:8081", "same-origin", a.token)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "compare/main...tomhjp/feature") {
+		t.Fatalf("send: %d: %s", w.Code, w.Body)
+	}
+	if f.githubRef("refs/heads/tomhjp/feature") != head {
+		t.Errorf("branch not sent")
+	}
+}
+
+func TestOpenTarget(t *testing.T) {
+	good := []struct {
+		app, dir, file, line, want string
+	}{
+		{"zed", "/home/u/ai/wt/x", "", "", "zed://ssh/slop/home/u/ai/wt/x"},
+		{"vscode", "/home/u/ai/wt/x/", "", "", "vscode://vscode-remote/ssh-remote+slop/home/u/ai/wt/x"},
+		{"vscode", "/home/u/x", "a b/c#d.go", "12", "vscode://vscode-remote/ssh-remote+slop/home/u/x/a%20b/c%23d.go:12"},
+		{"zed", "/home/u/x", "a.go", "", "zed://ssh/slop/home/u/x/a.go:1"},
+		{"ghostty", "/home/u/x", "a.go", "3", "webdiff://ghostty?host=slop&dir=%2Fhome%2Fu%2Fx"},
+	}
+	for _, tc := range good {
+		d, err := openTarget("slop", tc.app, tc.dir, tc.file, tc.line)
+		if err != nil || string(d.URL) != tc.want {
+			t.Errorf("openTarget(%q, %q, %q, %q) = %q, %v, want %q", tc.app, tc.dir, tc.file, tc.line, d.URL, err, tc.want)
+		}
+	}
+	bad := []struct {
+		host, app, dir, file, line string
+	}{
+		{"slop", "zed", "relative", "", ""},
+		{"slop", "zed", "/a/../etc", "", ""},
+		{"slop", "zed", "/a'b", "", ""},
+		{"slop", "zed", "/a?b", "", ""},
+		{"slop", "vscode", "/a", "../x", ""},
+		{"slop", "vscode", "/a", "x\n", ""},
+		{"slop", "vscode", "/a", "x", "-1"},
+		{"slop", "other", "/a", "", ""},
+		{"-oProxyCommand=x", "zed", "/a", "", ""},
+		{"evil/host", "zed", "/a", "", ""},
+	}
+	for _, tc := range bad {
+		if d, err := openTarget(tc.host, tc.app, tc.dir, tc.file, tc.line); err == nil {
+			t.Errorf("openTarget(%+v) = %q, want an error", tc, d.URL)
+		}
+	}
+
+	// The page needs a click: the link is not followed, and it is
+	// disabled until the script turns it on.
+	a, err := newActionsServer(&githubSender{}, &url.URL{}, "slop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	a.handler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://webdiff:8081/open?app=vscode&dir=/home/u/x", nil))
+	body, _ := io.ReadAll(w.Body)
+	if w.Code != http.StatusOK || !regexp.MustCompile(`<a class="button open wait" href="vscode://vscode-remote/ssh-remote&#43;slop/home/u/x">`).Match(body) {
+		t.Errorf("open page: %d: %s", w.Code, body)
+	}
+}
+
+func TestClientActionsBase(t *testing.T) {
+	for v, want := range map[string]string{
+		"":                        "",
+		"1":                       "",
+		"http://webdiff:8081":     "http://webdiff:8081",
+		"http://webdiff:8081/":    "http://webdiff:8081",
+		"http://100.64.0.1:81":    "http://100.64.0.1:81",
+		"javascript:alert(1)":     "",
+		"http://webdiff:8081/x":   "",
+		"http://u@webdiff:8081":   "",
+		"https://webdiff:8081":    "",
+		"http://webdiff:8081?x=1": "",
+		`http://web"diff:81`:      "",
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.Header.Set(clientHeader, v)
+		if got := clientActionsBase(r); got != want {
+			t.Errorf("clientActionsBase(%q) = %q, want %q", v, got, want)
+		}
+	}
+}
+
+func TestCheckNotWildcard(t *testing.T) {
+	for host, ok := range map[string]bool{
+		"100.64.0.1": true,
+		"127.0.0.1":  true,
+		"::1":        true,
+		"localhost":  true,
+		"":           false,
+		"0.0.0.0":    false,
+		"::":         false,
+		"[::]":       false,
+	} {
+		if err := checkNotWildcard(host); (err == nil) != ok {
+			t.Errorf("checkNotWildcard(%q) = %v", host, err)
+		}
 	}
 }
 

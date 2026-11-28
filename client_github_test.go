@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -48,49 +49,75 @@ func TestCompareURL(t *testing.T) {
 func TestClientGuard(t *testing.T) {
 	self := netip.MustParseAddr("100.64.0.1")
 	g := &clientGuard{
-		hosts:   allowedHosts("webdiff", []string{"100.64.0.1:80"}),
-		selfIPs: []netip.Addr{self},
+		hostname: "webdiff",
+		selfIPs:  []netip.Addr{self},
 		next: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusTeapot)
 		}),
 	}
 	tests := []struct {
 		name   string
-		method string
-		path   string
 		remote string
 		host   string
-		origin string
-		ctype  string
 		want   int
 	}{
-		{"page", "GET", "/", "100.64.0.1:5000", "webdiff", "", "", http.StatusTeapot},
-		{"loopback", "GET", "/", "127.0.0.1:5000", "webdiff", "", "", http.StatusTeapot},
-		{"ip host", "GET", "/", "100.64.0.1:5000", "100.64.0.1", "", "", http.StatusTeapot},
-		{"other device", "GET", "/", "100.64.0.2:5000", "webdiff", "", "", http.StatusForbidden},
-		{"rebinding", "GET", "/", "100.64.0.1:5000", "evil.example", "", "", http.StatusMisdirectedRequest},
-		{"send", "POST", "/_local/github/send", "100.64.0.1:5000", "webdiff", "http://webdiff", "application/json", http.StatusTeapot},
-		{"send cross-site", "POST", "/_local/github/send", "100.64.0.1:5000", "webdiff", "http://evil.example", "application/json", http.StatusForbidden},
-		{"send no origin", "POST", "/_local/github/send", "100.64.0.1:5000", "webdiff", "", "application/json", http.StatusForbidden},
-		{"send text", "POST", "/_local/github/send", "100.64.0.1:5000", "webdiff", "http://webdiff", "text/plain", http.StatusUnsupportedMediaType},
-		{"send get", "GET", "/_local/github/send", "100.64.0.1:5000", "webdiff", "", "", http.StatusMethodNotAllowed},
+		{"page", "127.0.0.1:5000", "webdiff:8080", http.StatusTeapot},
+		{"tailscale self", "100.64.0.1:5000", "webdiff", http.StatusTeapot},
+		{"upper case", "127.0.0.1:5000", "WebDiff:8081", http.StatusTeapot},
+		{"other device", "100.64.0.2:5000", "webdiff", http.StatusForbidden},
+		{"rebinding", "127.0.0.1:5000", "evil.example:8080", http.StatusMisdirectedRequest},
+		// Secure contexts, where a service worker can stay.
+		{"localhost", "127.0.0.1:5000", "localhost:8080", http.StatusMisdirectedRequest},
+		{"loopback ip", "127.0.0.1:5000", "127.0.0.1:8081", http.StatusMisdirectedRequest},
+		{"ipv6 loopback", "[::1]:5000", "[::1]:8081", http.StatusMisdirectedRequest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := httptest.NewRequest(tt.method, "http://"+tt.host+tt.path, nil)
+			r := httptest.NewRequest(http.MethodGet, "http://"+tt.host+"/", nil)
 			r.RemoteAddr = tt.remote
-			if tt.origin != "" {
-				r.Header.Set("Origin", tt.origin)
-			}
-			if tt.ctype != "" {
-				r.Header.Set("Content-Type", tt.ctype)
-			}
 			w := httptest.NewRecorder()
 			g.ServeHTTP(w, r)
 			if w.Code != tt.want {
 				t.Errorf("status = %d, want %d", w.Code, tt.want)
 			}
 		})
+	}
+}
+
+func TestCheckClientHostname(t *testing.T) {
+	for h, ok := range map[string]bool{
+		"webdiff":           true,
+		"webdiff.internal":  true,
+		"100.64.0.1":        true,
+		"localhost":         false,
+		"localhost.":        false,
+		"webdiff.localhost": false,
+		"127.0.0.1":         false,
+		"127.1.2.3":         false,
+		"::1":               false,
+		"[::1]":             false,
+		"web diff":          false,
+		"":                  false,
+	} {
+		if err := checkClientHostname(h); (err == nil) != ok {
+			t.Errorf("checkClientHostname(%q) = %v, want ok %v", h, err, ok)
+		}
+	}
+}
+
+func TestActionsBase(t *testing.T) {
+	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/", nil)
+	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{
+		IP:   net.IPv4(127, 0, 0, 1),
+		Port: 8080,
+	}))
+	// The base always uses the host name of the client, whatever the
+	// browser used.
+	if got := actionsBase(r, "webdiff", map[string]string{"8080": "8081"}); got != "http://webdiff:8081" {
+		t.Errorf("actionsBase = %q", got)
+	}
+	if got := actionsBase(r, "webdiff", map[string]string{"9000": "9001"}); got != "" {
+		t.Errorf("actionsBase with an unknown port = %q", got)
 	}
 }
 

@@ -264,7 +264,7 @@ func TestDiffEditAndSendControls(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, ref.url+query, nil)
 		if desktop {
-			r.Header.Set(clientHeader, "1")
+			r.Header.Set(clientHeader, "http://webdiff:8081")
 		}
 		w := httptest.NewRecorder()
 		renderRepo(w, r, ref)

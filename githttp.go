@@ -38,6 +38,12 @@ type gitHubInfo struct {
 	// diff page compares with, for example "refs/remotes/origin/main".
 	// It is empty if there is no main branch.
 	MainRef string `json:"mainRef"`
+	// Count is the number of commits after MainRef, and Commits are
+	// the newest of them, newest first. The desktop client shows them
+	// before a send. They come from the sandbox, so the client shows
+	// them only as information.
+	Count   int            `json:"count,omitempty"`
+	Commits []gitHubCommit `json:"commits,omitempty"`
 }
 
 // handleGitHubInfo returns the gitHubInfo of the checkout that the
@@ -78,6 +84,23 @@ func handleGitHubInfo(w http.ResponseWriter, r *http.Request) {
 		if _, err := gitRun(r.Context(), ref.abs, "", nil, "rev-parse", "--verify", "--quiet", candidate); err == nil {
 			info.MainRef = candidate
 			break
+		}
+	}
+	if info.MainRef != "" {
+		rng := info.MainRef + ".." + head
+		if n, err := gitRun(r.Context(), ref.abs, "", nil, "rev-list", "--count", rng); err == nil {
+			info.Count, _ = strconv.Atoi(strings.TrimSpace(n))
+		}
+		if out, err := gitRun(r.Context(), ref.abs, "", nil, "log", "--format=%H%x09%s", "-n", strconv.Itoa(maxInfoCommits), rng); err == nil {
+			for line := range strings.Lines(out) {
+				sha, subject, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+				if sha != "" {
+					info.Commits = append(info.Commits, gitHubCommit{
+						SHA:     sha,
+						Subject: subject,
+					})
+				}
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, info)

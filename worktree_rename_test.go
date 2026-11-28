@@ -236,7 +236,7 @@ func TestWorktreeRenameButtonPages(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			if tc.pane {
-				writeStreamPage(t.Context(), w, "%0", tc.url, "pane", "", "")
+				writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", tc.url, "pane", "", "")
 			} else {
 				ref, ok := resolveRepoRef(tc.url)
 				if !ok {
@@ -294,7 +294,7 @@ func TestStreamPageHeaderButtons(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeStreamPage(t.Context(), w, "%0", tc.url, "pane", "", "")
+			writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", tc.url, "pane", "", "")
 			body := w.Body.String()
 			for _, s := range []string{
 				`href="zed://ssh/slop`,
@@ -346,7 +346,7 @@ func TestStreamPageRestartCanStop(t *testing.T) {
 	} {
 		t.Run(tc.session, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeStreamPage(t.Context(), w, "%0", "/worktrees/repo-source/", "pane", tc.session, "")
+			writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", "/worktrees/repo-source/", "pane", tc.session, "")
 			body := w.Body.String()
 			start := strings.Index(body, `id="restart-session"`)
 			if start < 0 {
@@ -377,7 +377,7 @@ func TestStreamPageStopButton(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeStreamPage(t.Context(), w, "%0", tc.repoURL, "pane", tc.session, "")
+			writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", tc.repoURL, "pane", tc.session, "")
 			if got := strings.Contains(w.Body.String(), `id="stop-session"`); got != tc.want {
 				t.Fatalf("stop button shown = %v, want %v", got, tc.want)
 			}
@@ -390,7 +390,7 @@ func TestStreamPageStopButton(t *testing.T) {
 func TestStreamPageRemoveLast(t *testing.T) {
 	renameTestWorktree(t)
 	w := httptest.NewRecorder()
-	writeStreamPage(t.Context(), w, "%0", "/worktrees/repo-source/", "pane", "repo-source-wd", "")
+	writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", "/worktrees/repo-source/", "pane", "repo-source-wd", "")
 	body := w.Body.String()
 	right := strings.Index(body, `<div class="header-buttons-right">`)
 	remove := strings.Index(body, `id="wt-remove-btn"`)
@@ -413,7 +413,7 @@ func TestStreamPageTitleRow(t *testing.T) {
 	var want strings.Builder
 	writeHeadingTitleRow(t.Context(), &want, ref, cachedStats(ref))
 	w := httptest.NewRecorder()
-	writeStreamPage(t.Context(), w, "%0", ref.url, "pane", "", "")
+	writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", ref.url, "pane", "", "")
 	body := w.Body.String()
 	if !strings.Contains(body, `<div class="page-heading">`+want.String()) {
 		t.Fatalf("stream page does not start with the shared title row: %s", body)
@@ -441,7 +441,7 @@ func TestStreamPageSessionNumber(t *testing.T) {
 	} {
 		t.Run(tc.session, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeStreamPage(t.Context(), w, "%0", "/worktrees/repo-source/", "pane", tc.session, "")
+			writeStreamPage(httptest.NewRequest(http.MethodGet, "/", nil), w, "%0", "/worktrees/repo-source/", "pane", tc.session, "")
 			body := w.Body.String()
 			for _, want := range []string{tc.diffHref, tc.n, `href="/agent/worktrees/repo-source/?new=1"`} {
 				if !strings.Contains(body, want) {
