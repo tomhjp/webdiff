@@ -18,12 +18,12 @@ use this API.
 
 - An agent comment has a bubble with the color of the branch, and the name of
   the agent first. The comments modal shows the name too.
-- The page gets new agent comments every 10 seconds, and when the tab becomes
+- The page gets new comments every 10 seconds, and when the tab becomes
   visible.
 - When HEAD is not the commit that the agent reviewed, the comment says
   "outdated", because its lines can be wrong.
-- **✎** makes the comment your comment: the page deletes the agent comment and
-  keeps your text in the browser, as for your other comments.
+- **✎** makes the comment your comment: it keeps the comment, with your text
+  and no author.
 - **✕** deletes it on the sandbox.
 - **send to <agent>** sends the agent comments with your comments, and then
   deletes them. In the prompt to an agent, an agent comment has "(from <name>)"
@@ -33,9 +33,14 @@ use this API.
   there. GitHub gets the text only, as your review. After the post, **clear sent
   comments** deletes them on the diff page.
 
-The comments of an agent are kept for each checkout, in
-`<user cache dir>/webdiff/review/<kind>-<name>.json` on the sandbox. They are
-not in the browser, so all browsers show them.
+Your comments and the comments of agents are kept for each checkout, in
+`<user cache dir>/webdiff/review/<kind>-<name>.json` on the sandbox. Your
+comments have no author. They are not in the browser, so all browsers show the
+same comments. An old version of the page kept your comments in the browser:
+the page moves them to the sandbox when it loads.
+
+The author of a comment is what the sandbox tells. An agent can change the
+file, so the author is only information, not a proof.
 
 ## API
 
@@ -96,13 +101,21 @@ can be only on the lines in this output.
 ### `GET /api/review/list?path=<dir>`
 
 Returns `{"repo", "head", "comments"}`. Each comment has `id`, `file`,
-`oldLine`, `newLine`, `text`, `author`, `head`, `created`, and `outdated`. It
-does not show the comments that you write, because they are in your browser.
+`oldLine`, `newLine`, `text`, `author`, `head`, `created`, and `outdated`. The
+comments of the user have an empty `author`.
 
 ### `POST /api/review/delete`
 
 `{"path": "...", "ids": ["..."]}` deletes those comments, and
-`{"path": "...", "all": true}` deletes all agent comments of the checkout.
+`{"path": "...", "all": true}` deletes all agent comments of the checkout, but
+not the comments of the user.
+
+### `POST /api/review/save`
+
+The diff page uses it for the comments of the user. `{"repo": "/worktrees/corp-fix",
+"file": "a.go", "newLine": "12", "text": "..."}` adds a comment with no author.
+`{"repo": "...", "id": "<id>", "text": "..."}` changes the text of a comment,
+and makes it a comment of the user. The response has `comment`.
 
 ## Review a pull request
 

@@ -212,8 +212,8 @@ curl -sS --fail-with-body -X POST "$WEBDIFF/api/review/delete" \
   -d '{"path":"'"$PWD"'","ids":["<id>","<id>"]}'
 ```
 
-The list API shows only agent comments. It does not show the comments of the
-user, which are in the browser.
+The list API also shows the comments of the user, which have no `author`. Do
+not delete or change them.
 
 ## 7. Tell the user
 

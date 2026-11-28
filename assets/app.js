@@ -1670,55 +1670,65 @@
   // gets the comments. The page URL selects it with ?n=.
   var SESSION_N=(sendBtn&&parseInt(sendBtn.dataset.sessionN,10))||1;
 
-  function loadComments(){try{return JSON.parse(localStorage.getItem(COMMENT_KEY)||'[]')}catch(e){return []}}
-  function saveComments(arr){try{localStorage.setItem(COMMENT_KEY,JSON.stringify(arr))}catch(e){}}
-  function clearComments(){try{localStorage.removeItem(COMMENT_KEY)}catch(e){}}
-
-  // Comments from agents. An agent adds them with POST
-  // /api/review/add; the sandbox keeps them, not the browser. Each
-  // has an id and an author. The page shows them with the comments of
-  // the user, and the user sends, edits, or deletes them in the same
-  // way. An edit makes the comment a comment of the user.
-  var agentComments=[];
-  var agentSig='';
-  function allComments(){return loadComments().concat(agentComments)}
-  function loadAgentComments(){
-    if(!sendBtn)return;
-    fetch('/api/review/list?repo='+encodeURIComponent(REPO_PATH)).then(function(r){return r.ok?r.json():null}).then(function(j){
+  // The comments of the checkout: the comments of the user (no
+  // author) and of agents (the name of the agent). The sandbox keeps
+  // them (see review.go), so all browsers show the same comments. An
+  // agent adds comments with POST /api/review/add. An edit of an agent
+  // comment makes it a comment of the user.
+  var comments=[];
+  var commentsSig='';
+  function allComments(){return comments}
+  function loadServerComments(){
+    if(!sendBtn)return Promise.resolve();
+    return fetch('/api/review/list?repo='+encodeURIComponent(REPO_PATH)).then(function(r){return r.ok?r.json():null}).then(function(j){
       if(!j||!Array.isArray(j.comments))return;
       var sig=JSON.stringify(j.comments);
-      if(sig===agentSig)return;
+      if(sig===commentsSig)return;
       // Do not move the bubbles while the user writes a comment. The
       // next poll tries again.
       if(document.querySelector('.comment-composer'))return;
-      agentSig=sig;agentComments=j.comments;
+      commentsSig=sig;comments=j.comments;
       renderAllBubbles();refreshSendBtn();
     }).catch(function(){});
   }
-  // deleteAgentComments deletes the agent comments with ids on the
-  // sandbox.
-  function deleteAgentComments(ids){
-    if(ids.length===0)return Promise.resolve();
-    var del={};ids.forEach(function(id){del[id]=true});
-    agentComments=agentComments.filter(function(c){return !del[c.id]});
-    return postJSON('/api/review/delete',{repo:REPO_PATH,ids:ids}).catch(function(err){
-      flashStatus('delete agent comments: '+err.message,'err');
-      agentSig='';loadAgentComments();
+  // saveComment adds a comment of the user, or with body.id changes the
+  // text of a comment. It returns the comment from the sandbox.
+  function saveComment(body){
+    body.repo=REPO_PATH;
+    return postJSON('/api/review/save',body).then(function(res){
+      var c=res.comment;
+      var i=comments.findIndex(function(x){return x.id===c.id});
+      if(i>=0)comments[i]=c;else comments.push(c);
+      commentsSig='';
+      return c;
     });
   }
-  // removeComment deletes one comment of the user or of an agent.
-  function removeComment(c){
-    if(c.id)return deleteAgentComments([c.id]);
-    var k=commentKey(c);
-    saveComments(loadComments().filter(function(x){return commentKey(x)!==k}));
-    return Promise.resolve();
+  // deleteComments deletes the comments with ids on the sandbox.
+  function deleteComments(ids){
+    if(ids.length===0)return Promise.resolve();
+    var del={};ids.forEach(function(id){del[id]=true});
+    comments=comments.filter(function(c){return !del[c.id]});
+    commentsSig='';
+    return postJSON('/api/review/delete',{repo:REPO_PATH,ids:ids}).catch(function(err){
+      flashStatus('delete comments: '+err.message,'err');
+      loadServerComments();
+    });
   }
+  function removeComment(c){return deleteComments([c.id])}
   // removeSent deletes the comments in sent, after a send. The user
   // can add comments during the send, so it keeps the others.
-  function removeSent(sent){
-    var keys={};sent.forEach(function(c){keys[commentKey(c)]=true});
-    saveComments(loadComments().filter(function(c){return !keys[commentKey(c)]}));
-    deleteAgentComments(sent.filter(function(c){return c.id}).map(function(c){return c.id}));
+  function removeSent(sent){deleteComments(sent.map(function(c){return c.id}))}
+  // migrateLocalComments moves the comments that an old version of the
+  // page kept in this browser to the sandbox.
+  function migrateLocalComments(){
+    var old=[];
+    try{old=JSON.parse(localStorage.getItem(COMMENT_KEY)||'[]')||[]}catch(e){}
+    if(!sendBtn||!old.length)return Promise.resolve();
+    return old.reduce(function(p,c){
+      return p.then(function(){return saveComment({file:c.file||'',oldLine:c.oldLine||'',newLine:c.newLine||'',text:c.text||''})});
+    },Promise.resolve()).then(function(){
+      try{localStorage.removeItem(COMMENT_KEY)}catch(e){}
+    },function(err){flashStatus('move comments from this browser: '+err.message,'err')});
   }
 
   function refreshSendBtn(){
@@ -1728,14 +1738,11 @@
     // point to the modal, which owns the "+ overall review" composer.
   }
 
-  function commentKey(c){
-    if(c.id)return 'agent\u0001'+c.id;
-    return c.file+'\u0001'+(c.newLine||'')+'\u0001'+(c.oldLine||'')+'\u0001'+c.ts;
-  }
+  function commentKey(c){return c.id}
   // commentAuthor returns the label of the author of an agent comment,
   // or null for a comment of the user.
   function commentAuthor(c){
-    if(!c.id)return null;
+    if(!c.author)return null;
     var s=document.createElement('span');s.className='comment-author';
     s.textContent=(c.author||'agent')+(c.outdated?' \u00b7 outdated':'');
     if(c.outdated)s.title='HEAD changed after '+(c.author||'the agent')+' wrote this comment, at '+String(c.head||'').slice(0,12)+'. The lines can be wrong.';
@@ -1784,7 +1791,7 @@
   function renderBubble(c,anchor){
     if(!anchor)return;
     var bubble=document.createElement('span');
-    bubble.className='comment-bubble'+(c.id?' comment-bubble-agent':'');
+    bubble.className='comment-bubble'+(c.author?' comment-bubble-agent':'');
     bubble.dataset.key=commentKey(c);
     var author=commentAuthor(c);
     if(author)bubble.appendChild(author);
@@ -1880,30 +1887,15 @@
     save.addEventListener('click',function(){
       var t=ta.value.trim();
       if(!t){abort();return}
-      if(existing&&existing.id){
-        // An edit of an agent comment makes it a comment of the user.
-        if(t===existing.text){abort();return}
-        removeComment(existing);
-        var own={file:existing.file,oldLine:existing.oldLine,newLine:existing.newLine,text:t,ts:Date.now()};
-        var mine=loadComments();mine.push(own);saveComments(mine);
-        close();renderBubble(own,anchor);refreshSendBtn();
-      }else if(existing){
-        if(t===existing.text){abort();return}
-        var key=commentKey(existing);
-        var arr=loadComments();var updated=null;
-        for(var i=0;i<arr.length;i++){
-          if(commentKey(arr[i])===key){
-            arr[i]={file:arr[i].file,oldLine:arr[i].oldLine,newLine:arr[i].newLine,text:t,ts:arr[i].ts};
-            updated=arr[i];
-          }
-        }
-        saveComments(arr);close();
-        if(updated)renderBubble(updated,anchor);
-      }else{
-        var c={file:file,oldLine:fmtRange(oldNums),newLine:fmtRange(newNums),text:t,ts:Date.now()};
-        var arr=loadComments();arr.push(c);saveComments(arr);
+      if(existing&&t===existing.text){abort();return}
+      save.disabled=true;
+      var body=existing?{id:existing.id,text:t}:{file:file,oldLine:fmtRange(oldNums),newLine:fmtRange(newNums),text:t};
+      saveComment(body).then(function(c){
         close();renderBubble(c,anchor);refreshSendBtn();
-      }
+      },function(err){
+        save.disabled=false;
+        flashStatus('save comment: '+err.message,'err');
+      });
     });
     ta.addEventListener('keydown',function(ev){
       if((ev.metaKey||ev.ctrlKey)&&ev.key==='Enter'){save.click()}
@@ -2017,11 +2009,12 @@
 
   renderAllBubbles();
   refreshSendBtn();
-  // Show the comments that an agent adds while the page is open.
-  loadAgentComments();
+  // Show the comments that agents and other browsers add while the
+  // page is open.
+  migrateLocalComments().then(loadServerComments);
   if(sendBtn){
-    setInterval(function(){if(!document.hidden)loadAgentComments()},10000);
-    document.addEventListener('visibilitychange',function(){if(!document.hidden)loadAgentComments()});
+    setInterval(function(){if(!document.hidden)loadServerComments()},10000);
+    document.addEventListener('visibilitychange',function(){if(!document.hidden)loadServerComments()});
   }
 
   function flashStatus(msg,kind){
@@ -2139,11 +2132,11 @@
     function commitOverall(){
       var t=overallTa.value.trim();
       if(!t)return;
-      var c={file:'',oldLine:'',newLine:'',text:t,ts:Date.now()};
-      var arr=loadComments();arr.push(c);saveComments(arr);
-      overallTa.value='';
-      overallTa.blur();
-      appendRow(c);refreshSendBtn();refreshState();
+      saveComment({file:'',oldLine:'',newLine:'',text:t}).then(function(c){
+        overallTa.value='';
+        overallTa.blur();
+        appendRow(c);refreshSendBtn();refreshState();
+      },function(err){flashStatus('save comment: '+err.message,'err')});
     }
     addBtn.addEventListener('click',commitOverall);
     overallTa.addEventListener('keydown',function(ev){
@@ -2217,7 +2210,7 @@
       form.method='post';form.action=ACTIONS+'/github/review';form.target='_blank';form.rel='noopener';
       var fields={
         request:JSON.stringify({kind:d.kind,name:d.name,head:d.head,comments:comments.map(function(c){
-          return {file:c.file||'',oldLine:c.oldLine||'',newLine:c.newLine||'',text:c.text,author:c.author||(c.id?'agent':'')};
+          return {file:c.file||'',oldLine:c.oldLine||'',newLine:c.newLine||'',text:c.text,author:c.author||''};
         })}),
         pr:pr.value.trim(),
         pending:pending.checked?'1':'',

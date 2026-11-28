@@ -12,21 +12,26 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// Review comments from agents.
+// Review comments.
 //
-// The comments that the user writes on the diff page stay in the
-// browser (localStorage). An agent cannot write there, so the comments
-// of agents are kept on the sandbox, in one file for each checkout. The
-// diff page shows them with the comments of the user, and the user
-// sends, edits, or deletes them in the same way. The agent cannot send
-// comments anywhere: only the user can send them to an agent session
-// or, through the desktop client, to GitHub.
+// The review comments of a checkout are kept on the sandbox, in one file
+// for each checkout: the comments that the user writes on the diff page
+// (with no author), and the comments that agents add with
+// /api/review/add (with the name of the agent). Thus all browsers show
+// the same comments. The user sends, edits, or deletes all comments
+// in the same way. The agent cannot send comments anywhere: only the
+// user can send them to an agent session or, through the desktop
+// client, to GitHub.
+//
+// The author is what the sandbox tells. The sandbox is not trusted, so
+// the author is only information.
 
 // reviewRoot is the directory of the review comment files. main sets
 // it.
@@ -65,6 +70,7 @@ func registerReviewRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/review/add", handleReviewAdd)
 	mux.HandleFunc("/api/review/delete", handleReviewDelete)
 	mux.HandleFunc("/api/review/diff", handleReviewDiff)
+	mux.HandleFunc("/api/review/save", handleReviewSave)
 }
 
 // reviewFile returns the path of the review file of ref.
@@ -326,9 +332,10 @@ func handleReviewAdd(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleReviewDelete deletes review comments of agents. The diff page
-// calls it when the user deletes, edits, or sends a comment. An agent
-// can call it to take back its comments.
+// handleReviewDelete deletes review comments. The diff page calls it
+// when the user deletes or sends a comment. An agent can call it to
+// take back its comments. With all, it deletes all the comments of
+// agents, but not the comments of the user.
 func handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed", nil)
@@ -338,7 +345,7 @@ func handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 		Repo string   `json:"repo"`
 		Path string   `json:"path"`
 		IDs  []string `json:"ids"`
-		// All deletes all the comments of the checkout.
+		// All deletes all the comments of agents.
 		All bool `json:"all"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
@@ -367,7 +374,7 @@ func handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	var keep []reviewComment
 	for _, c := range cs {
-		if !req.All && !del[c.ID] {
+		if !del[c.ID] && !(req.All && c.Author != "") {
 			keep = append(keep, c)
 		}
 	}
@@ -550,4 +557,94 @@ func (s diffLineSet) check(c Comment) error {
 		}
 	}
 	return nil
+}
+
+// reviewSaveRequest is the body of POST /api/review/save.
+type reviewSaveRequest struct {
+	// Repo is the URL path of the diff page.
+	Repo string `json:"repo"`
+	// ID is the comment to change, or "" for a new comment. A change
+	// of a comment of an agent makes it a comment of the user.
+	ID string `json:"id"`
+	// File, OldLine and NewLine are the location of a new comment. A
+	// change keeps the location.
+	File    string `json:"file"`
+	OldLine string `json:"oldLine"`
+	NewLine string `json:"newLine"`
+	Text    string `json:"text"`
+}
+
+// handleReviewSave adds or changes a review comment of the user. The
+// diff page calls it. It returns the comment.
+func handleReviewSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed", nil)
+		return
+	}
+	var req reviewSaveRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "bad JSON: "+err.Error(), nil)
+		return
+	}
+	ref, err := reviewTarget(req.Repo, "")
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, err.Error(), nil)
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" || len(text) > maxReviewCommentText {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("the text must have 1 to %d bytes", maxReviewCommentText), nil)
+		return
+	}
+	for _, l := range []string{req.OldLine, req.NewLine} {
+		if l = strings.TrimSpace(l); l != "" {
+			if _, _, ok := parseLineRange(l); !ok {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("line %q is not \"n\" or \"a-b\"", l), nil)
+				return
+			}
+		}
+	}
+	head := checkoutHead(r.Context(), ref.abs)
+
+	reviewMu.Lock()
+	defer reviewMu.Unlock()
+	cs, err := loadReview(ref)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error(), nil)
+		return
+	}
+	var saved reviewComment
+	if req.ID != "" {
+		i := slices.IndexFunc(cs, func(c reviewComment) bool { return c.ID == req.ID })
+		if i < 0 {
+			writeJSONError(w, http.StatusNotFound, "no comment "+req.ID, nil)
+			return
+		}
+		cs[i].Text = text
+		cs[i].Author = ""
+		saved = cs[i]
+	} else {
+		if len(cs) >= maxReviewComments {
+			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("a checkout can have at most %d comments", maxReviewComments), nil)
+			return
+		}
+		saved = reviewComment{
+			ID:      newReviewID(),
+			File:    req.File,
+			OldLine: strings.TrimSpace(req.OldLine),
+			NewLine: strings.TrimSpace(req.NewLine),
+			Text:    text,
+			Head:    head,
+			Created: time.Now().UTC(),
+		}
+		cs = append(cs, saved)
+	}
+	if err := saveReview(ref, cs); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error(), nil)
+		return
+	}
+	saved.Outdated = saved.Head != head
+	writeJSON(w, http.StatusOK, map[string]any{
+		"comment": saved,
+	})
 }
