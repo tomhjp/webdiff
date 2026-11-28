@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -30,6 +31,187 @@ func reviewRequest(t *testing.T, h http.HandlerFunc, method, target string, body
 		t.Fatalf("%s %s: bad JSON %q", method, target, w.Body)
 	}
 	return w.Code, res
+}
+
+func listReview(t *testing.T, repo string) []reviewComment {
+	t.Helper()
+	r := httptest.NewRequest(http.MethodGet, "/api/review/list?repo="+repo, nil)
+	w := httptest.NewRecorder()
+	handleReviewList(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list: %d: %s", w.Code, w.Body)
+	}
+	var res struct {
+		Comments []reviewComment `json:"comments"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	return res.Comments
+}
+
+func TestReviewComments(t *testing.T) {
+	repoDir, wt := renameTestWorktree(t)
+	oldReview := reviewRoot
+	reviewRoot = t.TempDir()
+	t.Cleanup(func() { reviewRoot = oldReview })
+
+	// main has a.go with 20 lines. The branch changes line 10 and
+	// adds sub/b.go.
+	var lines []string
+	for i := 1; i <= 20; i++ {
+		lines = append(lines, "line")
+	}
+	selectionWrite(t, repoDir, "a.go", strings.Join(lines, "\n")+"\n")
+	selectionGit(t, repoDir, "add", "a.go")
+	selectionGit(t, repoDir, "commit", "-qm", "a")
+	selectionGit(t, wt, "reset", "-q", "--hard", "main")
+	lines[9] = "changed"
+	selectionWrite(t, wt, "a.go", strings.Join(lines, "\n")+"\n")
+	if err := os.Mkdir(filepath.Join(wt, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	selectionWrite(t, wt, "sub/b.go", "b1\nb2\n")
+	selectionGit(t, wt, "add", ".")
+	selectionGit(t, wt, "commit", "-qm", "change")
+	head := selectionGit(t, wt, "rev-parse", "HEAD")
+	const repo = "/worktrees/repo-source/"
+
+	// The diff tells the line numbers that comments use.
+	w := httptest.NewRecorder()
+	handleReviewDiff(w, httptest.NewRequest(http.MethodGet, "/api/review/diff?repo="+repo, nil))
+	wantDiff := "# /worktrees/repo-source/ at " + head + "\n" +
+		"# <oldLine> <newLine> <kind> <text>\n" +
+		"\n=== a.go\n" +
+		"    7     7   line\n" +
+		"    8     8   line\n" +
+		"    9     9   line\n" +
+		"   10     . - line\n" +
+		"    .    10 + changed\n" +
+		"   11    11   line\n" +
+		"   12    12   line\n" +
+		"   13    13   line\n" +
+		"\n=== sub/b.go\n" +
+		"    .     1 + b1\n" +
+		"    .     2 + b2\n"
+	if w.Code != http.StatusOK || w.Body.String() != wantDiff {
+		t.Errorf("diff = %d\n%s\nwant\n%s", w.Code, w.Body, wantDiff)
+	}
+	w = httptest.NewRecorder()
+	handleReviewDiff(w, httptest.NewRequest(http.MethodGet, "/api/review/diff?repo="+repo+"&file=sub/b.go", nil))
+	if strings.Contains(w.Body.String(), "a.go") || !strings.Contains(w.Body.String(), "+ b1") {
+		t.Errorf("diff of one file = %s", w.Body)
+	}
+
+	// Problems: nothing is added.
+	code, res := reviewRequest(t, handleReviewAdd, http.MethodPost, "/api/review/add", map[string]any{
+		"repo": repo,
+		"comments": []Comment{
+			{File: "a.go", NewLine: "10", Text: "ok"},
+			{File: "a.go", NewLine: "1", Text: "not in the diff"},
+			{File: "c.go", Text: "not changed"},
+			{File: "a.go", NewLine: "10", Text: "  "},
+			{NewLine: "3", Text: "overall with a line"},
+			{File: "a.go", NewLine: "x", Text: "bad line"},
+		},
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("add with problems: %d %v", code, res)
+	}
+	problems, _ := res["problems"].([]any)
+	if len(problems) != 5 {
+		t.Errorf("problems = %v, want 5", problems)
+	}
+	if got := listReview(t, repo); len(got) != 0 {
+		t.Errorf("comments after a failed add: %v", got)
+	}
+
+	// HEAD must be the commit that the agent reviewed.
+	code, _ = reviewRequest(t, handleReviewAdd, http.MethodPost, "/api/review/add", map[string]any{
+		"repo": repo,
+		"head": "0000",
+		"comments": []Comment{
+			{Text: "x"},
+		},
+	})
+	if code != http.StatusConflict {
+		t.Errorf("add with an old head: %d", code)
+	}
+
+	// A path in the checkout finds the checkout.
+	code, res = reviewRequest(t, handleReviewAdd, http.MethodPost, "/api/review/add", map[string]any{
+		"path":   filepath.Join(wt, "sub"),
+		"author": "pi",
+		"head":   head,
+		"comments": []Comment{
+			{File: "a.go", NewLine: "8-12", Text: "range"},
+			{File: "a.go", OldLine: "10", Text: "removed"},
+			{File: "sub/b.go", Text: "file"},
+			{Text: " overall "},
+		},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("add: %d %v", code, res)
+	}
+	if res["repo"] != repo {
+		t.Errorf("repo = %v", res["repo"])
+	}
+	got := listReview(t, repo)
+	if len(got) != 4 {
+		t.Fatalf("list = %+v", got)
+	}
+	for _, c := range got {
+		if c.Author != "pi" || c.Head != head || c.Outdated || c.ID == "" {
+			t.Errorf("comment = %+v", c)
+		}
+	}
+	if got[3].Text != "overall" || got[0].NewLine != "8-12" {
+		t.Errorf("comments = %+v", got)
+	}
+
+	if code, _ := reviewRequest(t, handleReviewAdd, http.MethodPost, "/api/review/add", map[string]any{
+		"repo":   repo,
+		"author": "bad\nname",
+		"comments": []Comment{
+			{Text: "x"},
+		},
+	}); code != http.StatusBadRequest {
+		t.Errorf("add with a bad author: %d", code)
+	}
+
+	// A new commit makes the comments outdated.
+	selectionGit(t, wt, "commit", "-q", "--allow-empty", "-m", "more")
+	if got := listReview(t, repo); !got[0].Outdated {
+		t.Errorf("comment is not outdated after a new commit: %+v", got[0])
+	}
+
+	code, res = reviewRequest(t, handleReviewDelete, http.MethodPost, "/api/review/delete", map[string]any{
+		"repo": repo,
+		"ids":  []string{got[0].ID, got[1].ID},
+	})
+	if code != http.StatusOK || res["deleted"] != float64(2) {
+		t.Errorf("delete: %d %v", code, res)
+	}
+	if got := listReview(t, repo); len(got) != 2 {
+		t.Errorf("list after delete = %+v", got)
+	}
+	code, _ = reviewRequest(t, handleReviewDelete, http.MethodPost, "/api/review/delete", map[string]any{
+		"path": wt,
+		"all":  true,
+	})
+	if code != http.StatusOK {
+		t.Errorf("delete all: %d", code)
+	}
+	if got := listReview(t, repo); len(got) != 0 {
+		t.Errorf("list after delete all = %+v", got)
+	}
+	if _, err := os.Stat(reviewFile(repoRef{kind: "worktrees", name: "repo-source"})); !os.IsNotExist(err) {
+		t.Errorf("review file is still there: %v", err)
+	}
+
+	if code, _ := reviewRequest(t, handleReviewList, http.MethodGet, "/api/review/list?path="+t.TempDir(), nil); code != http.StatusNotFound {
+		t.Errorf("list of a directory that is not a checkout: %d", code)
+	}
 }
 
 // TestWorktreeCreateFromPR creates a worktree at the head of a pull
@@ -63,5 +245,51 @@ func TestWorktreeCreateFromPR(t *testing.T) {
 	}
 	if got := selectionGit(t, path, "symbolic-ref", "--short", "HEAD"); got != "review/pr-42" {
 		t.Errorf("branch = %s", got)
+	}
+}
+
+func TestFormatPromptAuthor(t *testing.T) {
+	got := formatPrompt("/repos/x", []Comment{
+		{File: "a.go", NewLine: "3", Text: "mine"},
+		{File: "a.go", NewLine: "4", Text: "theirs", Author: "pi"},
+	})
+	want := "Review comments from webdiff for /repos/x.\n\n- a.go:3 — mine\n- a.go:4 (from pi) — theirs"
+	if got != want {
+		t.Errorf("formatPrompt = %q, want %q", got, want)
+	}
+}
+
+const testPatch = `@@ -1,4 +1,5 @@
+ one
+-two
++TWO
++2.5
+ three
+ four
+@@ -20,3 +21,3 @@ func f() {
+ a
+-b
++B
+ c
+\ No newline at end of file`
+
+func TestWriteNumberedDiff(t *testing.T) {
+	lines := parseCanonical([]byte(testPatch))
+	var b strings.Builder
+	writeNumberedDiff(&b, lines)
+	want := "" +
+		"    1     1   one\n" +
+		"    2     . - two\n" +
+		"    .     2 + TWO\n" +
+		"    .     3 + 2.5\n" +
+		"    3     4   three\n" +
+		"    4     5   four\n" +
+		"...\n" +
+		"   20    21   a\n" +
+		"   21     . - b\n" +
+		"    .    22 + B\n" +
+		"   22    23   c\n"
+	if b.String() != want {
+		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
 	}
 }

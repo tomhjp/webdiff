@@ -508,6 +508,12 @@ details .term-container { margin: 0 }
 .term-inner > .comment-bubble { position: sticky; left: 0; width: 100cqi; max-width: 100% }
 .comment-body { flex: 1; color: var(--fg) }
 .comment-body::before { content: "💬 "; color: var(--accent); margin-right: 4px }
+/* A comment from an agent (POST /api/review/add) has the color of the
+   branch and the name of the agent in front of it. */
+.comment-bubble-agent { border-left-color: var(--branch) }
+.comment-bubble-agent .comment-body::before { content: "" ; margin-right: 0 }
+.comment-author { flex: 0 0 auto; color: var(--branch); font-weight: bold; white-space: nowrap }
+.modal-loc .comment-author { margin-left: 6px; font-size: 11px }
 .comment-edit, .comment-del { background: transparent; border: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; padding: 0 4px }
 .comment-edit:hover { color: var(--accent) }
 .comment-del:hover { color: var(--removed) }

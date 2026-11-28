@@ -359,22 +359,15 @@ func changedFiles(env []string, repo, base string) []string {
 // then does a straight 1:1 walk against canonical.
 func fileDiff(env []string, repo, base, file string, cols int, fullContext bool) ([]diffLine, []byte) {
 	colorArgs := []string{"diff", "--cached", "--color=always"}
-	noColorArgs := []string{"diff", "--cached", "--no-color"}
 	if fullContext {
 		colorArgs = append(colorArgs, "-U99999")
-		noColorArgs = append(noColorArgs, "-U99999")
 	}
 	colorArgs = append(colorArgs, base, "--", file)
-	noColorArgs = append(noColorArgs, base, "--", file)
 
-	canonCmd := exec.Command("git", noColorArgs...)
-	canonCmd.Env = env
-	canonCmd.Dir = repo
-	canonOut, err := canonCmd.Output()
-	if err != nil || len(canonOut) == 0 {
+	canon := canonicalDiff(env, repo, base, file, fullContext)
+	if canon == nil {
 		return nil, nil
 	}
-	canon := parseCanonical(canonOut)
 
 	colorCmd := exec.Command("git", colorArgs...)
 	colorCmd.Env = env
@@ -406,6 +399,25 @@ func fileDiff(env []string, repo, base, file string, cols int, fullContext bool)
 		return canon, raw
 	}
 	return canon, colored
+}
+
+// canonicalDiff returns the lines of the diff of file, from the
+// `git diff --no-color` output. The comments of the diff page use its
+// line numbers. It returns nil if there is no diff.
+func canonicalDiff(env []string, repo, base, file string, fullContext bool) []diffLine {
+	args := []string{"diff", "--cached", "--no-color"}
+	if fullContext {
+		args = append(args, "-U99999")
+	}
+	args = append(args, base, "--", file)
+	cmd := exec.Command("git", args...)
+	cmd.Env = env
+	cmd.Dir = repo
+	out, err := cmd.Output()
+	if err != nil || len(out) == 0 {
+		return nil
+	}
+	return parseCanonical(out)
 }
 
 // firstChangedLine returns the line in the new version of the file at
@@ -2634,8 +2646,9 @@ func main() {
 	indexCache = gitindex.New(repoCacheRoot)
 	attachmentsRoot = filepath.Join(cacheRoot, "attachments")
 	historyRoot = filepath.Join(cacheRoot, "history")
+	reviewRoot = filepath.Join(cacheRoot, "review")
 	worktreesRoot = filepath.Join(rootDir, "wt")
-	for _, d := range []string{cacheRoot, repoCacheRoot, attachmentsRoot, historyRoot, worktreesRoot} {
+	for _, d := range []string{cacheRoot, repoCacheRoot, attachmentsRoot, historyRoot, reviewRoot, worktreesRoot} {
 		if err := os.MkdirAll(d, 0700); err != nil {
 			fmt.Fprintln(os.Stderr, "cannot create cache dir:", err)
 			os.Exit(1)
@@ -2713,6 +2726,7 @@ func main() {
 	apiMux := http.NewServeMux()
 	registerAgentRoutes(apiMux)
 	registerGitRoutes(apiMux)
+	registerReviewRoutes(apiMux)
 
 	// safeweb's DefaultCSP is strict-by-default; everything except
 	// same-origin URLs is blocked. The application JavaScript is now

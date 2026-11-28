@@ -41,6 +41,9 @@ type Comment struct {
 	OldLine string `json:"oldLine"`
 	NewLine string `json:"newLine"`
 	Text    string `json:"text"`
+	// Author is the name of the agent that wrote the comment (see
+	// review.go), or "" for a comment of the user.
+	Author string `json:"author,omitempty"`
 }
 
 // sendRequest is the body of POST /api/comments/send.
@@ -777,6 +780,13 @@ func handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	// are gone regardless of how `git worktree remove` fared.
 	_ = os.RemoveAll(ref.abs)
 	_ = indexCache.Remove("worktrees-" + ref.name)
+	// The agent comments are about this worktree only. A new worktree
+	// with the same name must not get them.
+	if reviewRoot != "" {
+		reviewMu.Lock()
+		_ = saveReview(ref, nil)
+		reviewMu.Unlock()
+	}
 	// Don't leave an empty `wt/<repo>` behind. Remove, not RemoveAll, so
 	// it no-ops while sibling worktrees are still there.
 	if grouping := filepath.Dir(ref.abs); grouping != worktreesRoot {
@@ -1925,6 +1935,9 @@ func formatPrompt(repo string, comments []Comment) string {
 		// Indent multi-line comment bodies under the bullet so the
 		// list shape stays readable at the receiving end.
 		text = strings.ReplaceAll(text, "\n", "\n  ")
+		if c.Author != "" {
+			loc += " (from " + c.Author + ")"
+		}
 		fmt.Fprintf(&b, "- %s — %s\n", loc, text)
 	}
 	return strings.TrimRight(b.String(), "\n")

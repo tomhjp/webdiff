@@ -1674,14 +1674,73 @@
   function saveComments(arr){try{localStorage.setItem(COMMENT_KEY,JSON.stringify(arr))}catch(e){}}
   function clearComments(){try{localStorage.removeItem(COMMENT_KEY)}catch(e){}}
 
+  // Comments from agents. An agent adds them with POST
+  // /api/review/add; the sandbox keeps them, not the browser. Each
+  // has an id and an author. The page shows them with the comments of
+  // the user, and the user sends, edits, or deletes them in the same
+  // way. An edit makes the comment a comment of the user.
+  var agentComments=[];
+  var agentSig='';
+  function allComments(){return loadComments().concat(agentComments)}
+  function loadAgentComments(){
+    if(!sendBtn)return;
+    fetch('/api/review/list?repo='+encodeURIComponent(REPO_PATH)).then(function(r){return r.ok?r.json():null}).then(function(j){
+      if(!j||!Array.isArray(j.comments))return;
+      var sig=JSON.stringify(j.comments);
+      if(sig===agentSig)return;
+      // Do not move the bubbles while the user writes a comment. The
+      // next poll tries again.
+      if(document.querySelector('.comment-composer'))return;
+      agentSig=sig;agentComments=j.comments;
+      renderAllBubbles();refreshSendBtn();
+    }).catch(function(){});
+  }
+  // deleteAgentComments deletes the agent comments with ids on the
+  // sandbox.
+  function deleteAgentComments(ids){
+    if(ids.length===0)return Promise.resolve();
+    var del={};ids.forEach(function(id){del[id]=true});
+    agentComments=agentComments.filter(function(c){return !del[c.id]});
+    return postJSON('/api/review/delete',{repo:REPO_PATH,ids:ids}).catch(function(err){
+      flashStatus('delete agent comments: '+err.message,'err');
+      agentSig='';loadAgentComments();
+    });
+  }
+  // removeComment deletes one comment of the user or of an agent.
+  function removeComment(c){
+    if(c.id)return deleteAgentComments([c.id]);
+    var k=commentKey(c);
+    saveComments(loadComments().filter(function(x){return commentKey(x)!==k}));
+    return Promise.resolve();
+  }
+  // removeSent deletes the comments in sent, after a send. The user
+  // can add comments during the send, so it keeps the others.
+  function removeSent(sent){
+    var keys={};sent.forEach(function(c){keys[commentKey(c)]=true});
+    saveComments(loadComments().filter(function(c){return !keys[commentKey(c)]}));
+    deleteAgentComments(sent.filter(function(c){return c.id}).map(function(c){return c.id}));
+  }
+
   function refreshSendBtn(){
-    var n=loadComments().length;
+    var n=allComments().length;
     if(sendCount)sendCount.textContent=String(n);
     // sendBtn stays visible at all times now — it's the only entry
     // point to the modal, which owns the "+ overall review" composer.
   }
 
-  function commentKey(c){return c.file+'\u0001'+(c.newLine||'')+'\u0001'+(c.oldLine||'')+'\u0001'+c.ts}
+  function commentKey(c){
+    if(c.id)return 'agent\u0001'+c.id;
+    return c.file+'\u0001'+(c.newLine||'')+'\u0001'+(c.oldLine||'')+'\u0001'+c.ts;
+  }
+  // commentAuthor returns the label of the author of an agent comment,
+  // or null for a comment of the user.
+  function commentAuthor(c){
+    if(!c.id)return null;
+    var s=document.createElement('span');s.className='comment-author';
+    s.textContent=(c.author||'agent')+(c.outdated?' \u00b7 outdated':'');
+    if(c.outdated)s.title='HEAD changed after '+(c.author||'the agent')+' wrote this comment, at '+String(c.head||'').slice(0,12)+'. The lines can be wrong.';
+    return s;
+  }
 
   function rangeEnd(s){if(!s)return '';var i=s.indexOf('-');return i>=0?s.slice(i+1):s}
 
@@ -1725,8 +1784,10 @@
   function renderBubble(c,anchor){
     if(!anchor)return;
     var bubble=document.createElement('span');
-    bubble.className='comment-bubble';
+    bubble.className='comment-bubble'+(c.id?' comment-bubble-agent':'');
     bubble.dataset.key=commentKey(c);
+    var author=commentAuthor(c);
+    if(author)bubble.appendChild(author);
     var body=document.createElement('span');body.className='comment-body';body.textContent=c.text;
     var edit=document.createElement('button');edit.className='comment-edit';edit.type='button';edit.textContent='✎';
     edit.title='edit this comment';
@@ -1743,8 +1804,7 @@
     del.title='delete this comment';
     del.addEventListener('click',function(ev){
       ev.stopPropagation();ev.preventDefault();
-      var arr=loadComments().filter(function(x){return commentKey(x)!==commentKey(c)});
-      saveComments(arr);bubble.remove();refreshSendBtn();
+      removeComment(c);bubble.remove();refreshSendBtn();
     });
     bubble.appendChild(body);bubble.appendChild(edit);bubble.appendChild(del);
     anchor.insertAdjacentElement('afterend',bubble);
@@ -1755,7 +1815,7 @@
     // Iterate in reverse so each `insertAdjacentElement('afterend')`
     // pushes earlier bubbles down — final on-screen order matches
     // storage order (oldest closest to the anchor, newest furthest).
-    loadComments().slice().reverse().forEach(function(c){renderBubble(c,findAnchor(c))});
+    allComments().slice().reverse().forEach(function(c){renderBubble(c,findAnchor(c))});
   }
 
   function fmtRange(nums){
@@ -1820,7 +1880,14 @@
     save.addEventListener('click',function(){
       var t=ta.value.trim();
       if(!t){abort();return}
-      if(existing){
+      if(existing&&existing.id){
+        // An edit of an agent comment makes it a comment of the user.
+        if(t===existing.text){abort();return}
+        removeComment(existing);
+        var own={file:existing.file,oldLine:existing.oldLine,newLine:existing.newLine,text:t,ts:Date.now()};
+        var mine=loadComments();mine.push(own);saveComments(mine);
+        close();renderBubble(own,anchor);refreshSendBtn();
+      }else if(existing){
         if(t===existing.text){abort();return}
         var key=commentKey(existing);
         var arr=loadComments();var updated=null;
@@ -1950,6 +2017,12 @@
 
   renderAllBubbles();
   refreshSendBtn();
+  // Show the comments that an agent adds while the page is open.
+  loadAgentComments();
+  if(sendBtn){
+    setInterval(function(){if(!document.hidden)loadAgentComments()},10000);
+    document.addEventListener('visibilitychange',function(){if(!document.hidden)loadAgentComments()});
+  }
 
   function flashStatus(msg,kind){
     var n=document.createElement('span');n.className='send-status send-status-'+(kind||'info');n.textContent=msg;
@@ -1960,19 +2033,20 @@
     setTimeout(function(){n.remove()},3500);
   }
 
-  function postSend(){
+  function postSend(sent){
     return fetch('/api/comments/send',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({repo:REPO_PATH,n:SESSION_N,comments:loadComments()})
+      body:JSON.stringify({repo:REPO_PATH,n:SESSION_N,comments:sent})
     }).then(function(r){return r.json().then(function(j){return {status:r.status,body:j}})});
   }
 
   function trySend(){
-    postSend().then(function(res){
+    var sent=allComments();
+    postSend(sent).then(function(res){
       if(res.status===200){
-        clearComments();
-        document.querySelectorAll('.comment-bubble').forEach(function(b){b.remove()});
+        removeSent(sent);
+        renderAllBubbles();
         refreshSendBtn();
         // The stream URL is /stream<refPath>, with ?n= for an agent
         // session other than session 1 — no paneID or label to thread
@@ -2024,13 +2098,13 @@
     var footer=document.createElement('div');footer.className='modal-footer';
     var confirm=document.createElement('button');confirm.type='button';confirm.className='toggle send-btn';
     confirm.addEventListener('click',function(){
-      if(loadComments().length===0)return;
+      if(allComments().length===0)return;
       backdrop.remove();trySend();
     });
     footer.appendChild(confirm);
 
     function refreshState(){
-      var n=loadComments().length;
+      var n=allComments().length;
       title.textContent='review comments ('+n+')';
       confirm.textContent='send to '+AGENT_NAME+' ('+n+')';
       confirm.disabled=n===0;
@@ -2038,12 +2112,13 @@
     function appendRow(c){
       var row=document.createElement('div');row.className='modal-row';
       var loc=document.createElement('span');loc.className='modal-loc';loc.textContent=commentLoc(c);
+      var author=commentAuthor(c);
+      if(author)loc.appendChild(author);
       var text=document.createElement('span');text.className='modal-text';text.textContent=c.text;
       var del=document.createElement('button');del.className='comment-del';del.type='button';del.textContent='✕';del.title='delete this comment';
       del.addEventListener('click',function(ev){
         ev.stopPropagation();ev.preventDefault();
-        var k=commentKey(c);
-        saveComments(loadComments().filter(function(x){return commentKey(x)!==k}));
+        removeComment(c);
         row.remove();renderAllBubbles();refreshSendBtn();refreshState();
       });
       row.addEventListener('click',function(){
@@ -2073,7 +2148,7 @@
       if((ev.metaKey||ev.ctrlKey)&&ev.key==='Enter'){ev.preventDefault();commitOverall()}
     });
 
-    loadComments().forEach(appendRow);
+    allComments().forEach(appendRow);
     refreshState();
 
     modal.appendChild(header);modal.appendChild(bodyEl);modal.appendChild(overall);modal.appendChild(footer);

@@ -16,6 +16,8 @@ out of date. If a doc and the code do not agree, the code is correct.
   Ghostty.
 - [desktop-client.md](desktop-client.md): `webdiff client`, **send to github**,
   and the VS Code extension.
+- [agent-reviews.md](agent-reviews.md): agents add review comments to the
+  diff page, and you send them.
 - [pull-requests.md](pull-requests.md): the pull request of each branch.
 - [issues.md](issues.md): the GitHub issues of each branch.
 - [terminal-palette.md](terminal-palette.md): match the colours of your
