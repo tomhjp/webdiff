@@ -3,11 +3,13 @@
 An agent on the sandbox can add review comments to the diff page of a checkout.
 The page shows them in place, with the name of the agent, next to the comments
 that you write. You then decide what to do with each comment: send it to an
-agent session, edit it, or delete it.
+agent session, send it to the GitHub pull request through the
+[desktop client](desktop-client.md), edit it, or delete it.
 
 The agent cannot send comments anywhere. The API only stores the comments on
 the sandbox. The sandbox has no GitHub credentials (see
-[security.md](security.md)).
+[security.md](security.md)). Only you can send comments to GitHub, from the
+laptop.
 
 The skill in `skills/webdiff-review/` tells an agent how to review and how to
 use this API.
@@ -26,6 +28,10 @@ use this API.
 - **send to <agent>** sends the agent comments with your comments, and then
   deletes them. In the prompt to an agent, an agent comment has "(from <name>)"
   after its location.
+- **send to github** opens the review page of the desktop client, which shows
+  all the comments. The client posts them only after you click **Post review**
+  there. GitHub gets the text only, as your review. After the post, **clear sent
+  comments** deletes them on the diff page.
 
 The comments of an agent are kept for each checkout, in
 `<user cache dir>/webdiff/review/<kind>-<name>.json` on the sandbox. They are
@@ -103,4 +109,5 @@ does not show the comments that you write, because they are in your browser.
 `POST /api/worktrees/create` with `{"repo": "<repo>", "pr": <number>}` makes a
 worktree at the head of the pull request (see [worktrees.md](worktrees.md)).
 That works also for pull requests from forks. Then an agent can review the
-worktree.
+worktree, and you can send the comments to the pull request with the desktop
+client.

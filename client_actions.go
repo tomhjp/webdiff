@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -47,6 +48,8 @@ type actionsServer struct {
 	sshHost string
 	// token is in the forms of the pages, and each POST must have it.
 	token string
+	// gh posts reviews to GitHub.
+	gh gitHubAPI
 }
 
 func newActionsServer(sender *githubSender, upstream *url.URL, sshHost string) (*actionsServer, error) {
@@ -59,6 +62,7 @@ func newActionsServer(sender *githubSender, upstream *url.URL, sshHost string) (
 		upstream: upstream,
 		sshHost:  sshHost,
 		token:    hex.EncodeToString(b),
+		gh:       ghCLI{},
 	}, nil
 }
 
@@ -66,6 +70,8 @@ func (a *actionsServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /github/send", a.sendPage)
 	mux.HandleFunc("POST /github/send", a.doSend)
+	mux.HandleFunc("POST /github/review", a.reviewPage)
+	mux.HandleFunc("POST /github/review/post", a.doReview)
 	mux.HandleFunc("GET /open", a.openPage)
 	return mux
 }
@@ -175,6 +181,179 @@ func (a *actionsServer) doSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.render(w, http.StatusOK, sentTmpl, "Sent to GitHub", res)
+}
+
+// maxPostedComments is the most comments that one review can have.
+const maxPostedComments = 500
+
+// reviewPageComment is a comment as the review page shows it.
+type reviewPageComment struct {
+	Location string
+	// Author is the name of the agent that wrote the comment, as the
+	// sandbox reports it.
+	Author string
+	Text   string
+}
+
+// reviewPageData is the data of the page that posts review comments to
+// a pull request.
+type reviewPageData struct {
+	Repo, Head, Kind, Name string
+	// PR is the number or URL of the pull request that the diff page
+	// suggests.
+	PR      string
+	Pending bool
+	// Partial tells that the sandbox says that the diff page does not
+	// show the diff of the pull request.
+	Partial  bool
+	Comments []reviewPageComment
+	// Agents is the number of comments that the sandbox says agents
+	// wrote.
+	Agents int
+	// Request is the request as JSON, for the form. The client makes
+	// it from the comments that the page shows.
+	Request string
+}
+
+// parseReviewRequest parses the JSON of a review request, and keeps
+// only the fields and the comments that the client uses.
+func parseReviewRequest(s string) (gitHubCommentsRequest, error) {
+	var in gitHubCommentsRequest
+	if err := json.Unmarshal([]byte(s), &in); err != nil {
+		return gitHubCommentsRequest{}, fmt.Errorf("bad review request: %w", err)
+	}
+	out := gitHubCommentsRequest{
+		Kind: in.Kind,
+		Name: in.Name,
+		Head: in.Head,
+	}
+	for _, c := range in.Comments {
+		if strings.TrimSpace(c.Text) == "" {
+			continue
+		}
+		out.Comments = append(out.Comments, Comment{
+			File:    c.File,
+			OldLine: c.OldLine,
+			NewLine: c.NewLine,
+			Text:    c.Text,
+			Author:  c.Author,
+		})
+	}
+	if len(out.Comments) == 0 {
+		return gitHubCommentsRequest{}, errors.New("no comments to send")
+	}
+	if len(out.Comments) > maxPostedComments {
+		return gitHubCommentsRequest{}, fmt.Errorf("too many comments (%d); the limit is %d", len(out.Comments), maxPostedComments)
+	}
+	return out, nil
+}
+
+// reviewPage shows the comments that the diff page gives, and a form to
+// post them as a review. The diff page sends a form to it from another
+// origin, so it does not check the origin or the token. It reads the
+// checkout from the sandbox, and does nothing more.
+func (a *actionsServer) reviewPage(w http.ResponseWriter, r *http.Request) {
+	const title = "Send review to GitHub"
+	r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+	if err := r.ParseForm(); err != nil {
+		a.renderError(w, http.StatusBadRequest, title, err)
+		return
+	}
+	req, err := parseReviewRequest(r.PostForm.Get("request"))
+	if err != nil {
+		a.renderError(w, http.StatusBadRequest, title, err)
+		return
+	}
+	src := &httpCheckout{
+		upstream: a.upstream,
+		kind:     req.Kind,
+		name:     req.Name,
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	info, err := src.info(ctx)
+	if err != nil {
+		a.renderError(w, http.StatusBadGateway, title, fmt.Errorf("read the checkout on the sandbox: %w", err))
+		return
+	}
+	if req.Head == "" || req.Head != info.Head {
+		a.renderError(w, http.StatusConflict, title, errors.New("HEAD changed on the sandbox; reload the diff page and look at the new commits"))
+		return
+	}
+	repo, err := a.sender.allowedRepo(info.Remote)
+	if err != nil {
+		a.renderError(w, http.StatusForbidden, title, err)
+		return
+	}
+	enc, err := json.Marshal(req)
+	if err != nil {
+		a.renderError(w, http.StatusInternalServerError, title, err)
+		return
+	}
+	d := reviewPageData{
+		Repo:    repo,
+		Head:    req.Head,
+		Kind:    req.Kind,
+		Name:    req.Name,
+		PR:      r.PostForm.Get("pr"),
+		Pending: r.PostForm.Get("pending") == "1",
+		Partial: r.PostForm.Get("view") != "full",
+		Request: string(enc),
+	}
+	for _, c := range req.Comments {
+		d.Comments = append(d.Comments, reviewPageComment{
+			Location: commentLocation(c),
+			Author:   c.Author,
+			Text:     c.Text,
+		})
+		if c.Author != "" {
+			d.Agents++
+		}
+	}
+	a.render(w, http.StatusOK, reviewTmpl, title, d)
+}
+
+// prNumberRE matches the number or the URL of a pull request.
+var prNumberRE = regexp.MustCompile(`(?:^#?|/pull/)(\d+)(?:[/#?].*)?$`)
+
+// doReview posts the review of the form of reviewPage.
+func (a *actionsServer) doReview(w http.ResponseWriter, r *http.Request) {
+	const title = "Send review to GitHub"
+	if err := a.checkPost(w, r); err != nil {
+		a.renderError(w, http.StatusForbidden, title, err)
+		return
+	}
+	f := r.PostForm
+	req, err := parseReviewRequest(f.Get("request"))
+	if err != nil {
+		a.renderError(w, http.StatusBadRequest, title, err)
+		return
+	}
+	if v := strings.TrimSpace(f.Get("pr")); v != "" {
+		m := prNumberRE.FindStringSubmatch(v)
+		if m == nil {
+			a.renderError(w, http.StatusBadRequest, title, fmt.Errorf("%q is not the number or the URL of a pull request", v))
+			return
+		}
+		req.PR, _ = strconv.Atoi(m[1])
+	}
+	req.Pending = f.Get("pending") == "1"
+	src := &httpCheckout{
+		upstream: a.upstream,
+		kind:     req.Kind,
+		name:     req.Name,
+	}
+	// Do not stop when the browser goes away, because then the user
+	// does not know if GitHub has the review.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+	defer cancel()
+	res, err := a.sender.postReview(ctx, a.gh, src, req)
+	if err != nil {
+		log.Printf("client: review: %v", err)
+		a.renderError(w, http.StatusBadGateway, title, err)
+		return
+	}
+	a.render(w, http.StatusOK, reviewedTmpl, "Review sent to GitHub", res)
 }
 
 // openPageData is the data of the page that opens a checkout in an
@@ -335,6 +514,8 @@ pre{white-space:pre-wrap;word-break:break-word;border:1px solid #8884;padding:.6
 input[type=text]{font:inherit;padding:.3rem;width:100%;box-sizing:border-box}
 button,.button{font:inherit;padding:.45rem 1.1rem;margin-top:1rem;cursor:pointer;display:inline-block}
 .wait{pointer-events:none;opacity:.4}
+ol.comments{padding-left:1.4rem}ol.comments li{margin-bottom:.8rem}ol.comments pre{margin:.3rem 0 0}
+.agent{font-size:.85rem;color:#b35900}
 </style>
 </head>
 <body>
@@ -394,6 +575,32 @@ var openTmpl = actionsTemplate(`{{define "content"}}{{with .Data}}
 <dt>Path</dt><dd><code>{{.Path}}</code></dd>
 </dl>
 <a class="button open wait" href="{{.URL}}">Open in {{.App}}</a>
+{{end}}{{end}}`)
+
+var reviewTmpl = actionsTemplate(`{{define "content"}}{{with .Data}}
+<dl>
+<dt>GitHub repo</dt><dd><code>{{.Repo}}</code> (allowed by -github-repos)</dd>
+<dt>Commit</dt><dd><code>{{.Head}}</code> (HEAD of the checkout on the sandbox)</dd>
+<dt>Checkout</dt><dd><code>{{.Kind}}/{{.Name}}</code></dd>
+</dl>
+{{if .Partial}}<p class="warn">The diff page does not show the diff of the pull request, so the line numbers on GitHub can be different.</p>{{end}}
+<p>GitHub shows all these comments as your review{{if .Agents}}, with no mark for the {{.Agents}} that the sandbox says agents wrote{{end}}. Read each one:</p>
+<ol class="comments">{{range .Comments}}
+<li><div class="loc"><code>{{.Location}}</code>{{if .Author}} <span class="agent">from {{.Author}} (agent)</span>{{end}}</div><pre>{{.Text}}</pre></li>{{end}}
+</ol>
+<form method="post" action="/github/review/post">
+<input type="hidden" name="token" value="{{$.Token}}">
+<input type="hidden" name="request" value="{{.Request}}">
+<label>Pull request (number or URL; empty finds the open pull request whose head is the commit)<br><input type="text" name="pr" value="{{.PR}}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+<p><label><input type="checkbox" name="pending" value="1"{{if .Pending}} checked{{end}}> pending review (submit it on GitHub)</label></p>
+<button type="submit" class="wait" disabled>Post review</button>
+</form>
+{{end}}{{end}}`)
+
+var reviewedTmpl = actionsTemplate(`{{define "content"}}{{with .Data}}
+<p>Sent the review to <code>{{.Repo}}</code> pull request #{{.PR}}: {{.Inline}} inline, {{.InBody}} in the body.</p>
+<p><a href="{{.URL}}" rel="noopener noreferrer">Open on GitHub</a></p>
+<p>Clear the sent comments on the diff page.</p>
 {{end}}{{end}}`)
 
 var errorTmpl = actionsTemplate(`{{define "content"}}<p class="err">{{.Data}}</p>{{end}}`)

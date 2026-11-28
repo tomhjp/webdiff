@@ -25,7 +25,8 @@ import (
 // of agents are kept on the sandbox, in one file for each checkout. The
 // diff page shows them with the comments of the user, and the user
 // sends, edits, or deletes them in the same way. The agent cannot send
-// comments anywhere: only the user can send them to an agent session.
+// comments anywhere: only the user can send them to an agent session
+// or, through the desktop client, to GitHub.
 
 // reviewRoot is the directory of the review comment files. main sets
 // it.
@@ -549,20 +550,4 @@ func (s diffLineSet) check(c Comment) error {
 		}
 	}
 	return nil
-}
-
-// parseLineRange parses "n" or "a-b".
-func parseLineRange(s string) (start, end int, ok bool) {
-	a, b, isRange := strings.Cut(s, "-")
-	start, err := strconv.Atoi(a)
-	if err != nil || start <= 0 {
-		return 0, 0, false
-	}
-	end = start
-	if isRange {
-		if end, err = strconv.Atoi(b); err != nil || end < start {
-			return 0, 0, false
-		}
-	}
-	return start, end, true
 }

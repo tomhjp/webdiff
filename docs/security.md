@@ -139,7 +139,11 @@ settings:
   `frame-ancestors 'none'`, `X-Frame-Options: DENY`, and
   `Cross-Origin-Opener-Policy: same-origin`. Their buttons work only after
   the page has had the focus for 800 ms. The client refuses wildcard
-  addresses in `-listen`. Actions: "send to github" (`/github/send`).
+  addresses in `-listen`. Actions: "send to github" (`/github/send`) and
+  review comments to a pull request (`/github/review`). The review page
+  shows each comment that it will post, and marks the comments that the
+  sandbox says agents wrote. The sandbox page sends the comments to the
+  review page with a form; that POST only shows the page.
 - **Target selection (rule 1).** `githubSender` accepts only GitHub repos that
   the laptop selects: the github.com remotes of the checkouts in `-repos-dir`
   (default `~/ai` on the laptop), and `-github-repos`. Do not sync that

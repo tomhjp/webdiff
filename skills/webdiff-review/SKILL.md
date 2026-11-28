@@ -7,8 +7,8 @@ description: Review code changes (a GitHub pull request, a branch, or your own w
 
 You review a change and add your comments to the webdiff diff page of the
 checkout. The user reads them there, next to the code. The user then sends,
-edits, or deletes each comment. Your comments can go to the agent that wrote
-the code. The user decides.
+edits, or deletes each comment. Your comments can go to GitHub as the review
+of the user, or to the agent that wrote the code. The user decides.
 
 ## Rules
 
@@ -223,4 +223,6 @@ Reply with:
 - The number of comments, and the one to three most important problems.
 - What you ran (build, tests, a reproduction), and what you did not examine.
 
-Remind the user that the comments are only on webdiff.
+Remind the user that the comments are only on webdiff. To send them to GitHub,
+the user uses **send to github** in the comments modal of `webdiff client` on
+the laptop.

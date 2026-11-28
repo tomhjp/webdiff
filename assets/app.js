@@ -2102,12 +2102,14 @@
       backdrop.remove();trySend();
     });
     footer.appendChild(confirm);
+    var github=githubSection(backdrop);
 
     function refreshState(){
       var n=allComments().length;
       title.textContent='review comments ('+n+')';
       confirm.textContent='send to '+AGENT_NAME+' ('+n+')';
       confirm.disabled=n===0;
+      if(github)github.refresh(n);
     }
     function appendRow(c){
       var row=document.createElement('div');row.className='modal-row';
@@ -2151,10 +2153,105 @@
     allComments().forEach(appendRow);
     refreshState();
 
-    modal.appendChild(header);modal.appendChild(bodyEl);modal.appendChild(overall);modal.appendChild(footer);
+    modal.appendChild(header);modal.appendChild(bodyEl);modal.appendChild(overall);
+    if(github)modal.appendChild(github.el);
+    modal.appendChild(footer);
     backdrop.appendChild(modal);
     backdrop.addEventListener('click',function(ev){if(ev.target===backdrop)backdrop.remove()});
     document.body.appendChild(backdrop);
+  }
+
+  // githubSection returns the part of the comments modal that sends
+  // the comments to the pull request on GitHub in place of the agent,
+  // or null. It is there only through the desktop client. This page
+  // cannot post the review: it opens the review page of the actions
+  // server of the client (see docs/security.md), which shows all the
+  // comments and posts them only after a click there. The client finds
+  // the open pull request whose head is the HEAD of the page, or uses
+  // the number in the input. Comments on lines that the diff of the pull
+  // request does not show go in the body of the review.
+  //
+  // This page cannot know if the user posted the review, so it does not
+  // remove the comments. It shows a button that removes them.
+  function githubSection(backdrop){
+    var view=sendBtn&&sendBtn.dataset.github;
+    var src=document.getElementById('send-github');
+    if(!view||!src||!ACTIONS)return null;
+    var d=src.dataset;
+    var el=document.createElement('div');el.className='modal-github';
+    if(view!=='full'){
+      var warn=document.createElement('p');warn.className='modal-note modal-warning';
+      warn.textContent='This page does not show all the commits of the branch, or it shows changes of the working tree. The line numbers on GitHub can be different.';
+      el.appendChild(warn);
+    }
+    var row=document.createElement('div');row.className='modal-github-row';
+    var pr=document.createElement('input');pr.type='text';pr.className='modal-input modal-github-pr';
+    pr.placeholder='PR # (find by HEAD)';pr.spellcheck=false;pr.autocapitalize='off';
+    pr.title='the number or URL of the pull request; empty finds the open pull request whose head is '+(d.head||'').slice(0,12);
+    var pendingLbl=document.createElement('label');pendingLbl.className='modal-github-pending';
+    var pending=document.createElement('input');pending.type='checkbox';
+    pendingLbl.title='make a pending review, and submit it on GitHub';
+    pendingLbl.appendChild(pending);pendingLbl.appendChild(document.createTextNode(' pending'));
+    var go=document.createElement('button');go.type='button';go.className='toggle github-send-btn';
+    row.appendChild(pr);row.appendChild(pendingLbl);row.appendChild(go);
+    el.appendChild(row);
+    var status=document.createElement('p');status.className='modal-note';status.hidden=true;
+    el.appendChild(status);
+    function showStatus(text,cls){
+      status.hidden=false;
+      status.className='modal-note'+(cls?' '+cls:'');
+      status.textContent=text;
+    }
+    function prNumber(){
+      var v=pr.value.trim();
+      if(!v)return 0;
+      var m=v.match(/(?:^#?|\/pull\/)(\d+)(?:[\/#?].*)?$/);
+      return m?parseInt(m[1],10):-1;
+    }
+    function send(){
+      var comments=allComments();
+      if(comments.length===0)return;
+      var n=prNumber();
+      if(n<0){showStatus('Type the number or the URL of a pull request.','modal-error');pr.focus();return}
+      var form=document.createElement('form');
+      form.method='post';form.action=ACTIONS+'/github/review';form.target='_blank';form.rel='noopener';
+      var fields={
+        request:JSON.stringify({kind:d.kind,name:d.name,head:d.head,comments:comments.map(function(c){
+          return {file:c.file||'',oldLine:c.oldLine||'',newLine:c.newLine||'',text:c.text,author:c.author||(c.id?'agent':'')};
+        })}),
+        pr:pr.value.trim(),
+        pending:pending.checked?'1':'',
+        view:view
+      };
+      Object.keys(fields).forEach(function(k){
+        var inp=document.createElement('input');inp.type='hidden';inp.name=k;inp.value=fields[k];form.appendChild(inp);
+      });
+      document.body.appendChild(form);form.submit();form.remove();
+      showStatus('Check the comments and post the review on the page of the webdiff client. After that, clear the sent comments here.');
+      var clear=document.createElement('button');clear.type='button';clear.className='toggle';
+      clear.textContent='clear sent comments ('+comments.length+')';
+      clear.addEventListener('click',function(){
+        // Remove only the comments that were sent. The user can add
+        // more in the meantime.
+        removeSent(comments);
+        renderAllBubbles();refreshSendBtn();
+        backdrop.remove();
+      });
+      status.appendChild(document.createTextNode(' '));status.appendChild(clear);
+    }
+    go.addEventListener('click',send);
+    pr.addEventListener('keydown',function(ev){
+      // Do not let the review shortcut of the page see Enter.
+      if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();if(!go.disabled)send()}
+    });
+    return {
+      el:el,
+      refresh:function(n){
+        go.textContent='send to github ('+n+')';
+        go.disabled=n===0||!d.head;
+        if(!d.head)go.title='the branch has no commits';
+      }
+    };
   }
   document.addEventListener('keydown',function(ev){
     if(ev.key==='Escape'){

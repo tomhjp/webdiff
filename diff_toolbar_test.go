@@ -282,6 +282,14 @@ func TestDiffEditAndSendControls(t *testing.T) {
 		!strings.Contains(html, `data-dirty="1">send to github</button>`) {
 		t.Error("missing or wrong send to github button")
 	}
+	// The working tree has changes, so the page does not show the diff
+	// of a pull request.
+	if !strings.Contains(html, `id="send-comments" data-session-n="1" data-github="partial">`) {
+		t.Error("send-comments does not tell that the view is partial")
+	}
+	if html := render(t, "?changes="+head, true); !strings.Contains(html, `data-github="full">`) {
+		t.Error("send-comments does not tell that the view is full")
+	}
 	if !strings.Contains(html, `<div class="commit-messages" data-kind="worktrees" data-name="repo-source">`) {
 		t.Error("commit messages have no checkout")
 	}
@@ -303,6 +311,9 @@ func TestDiffEditAndSendControls(t *testing.T) {
 	html = render(t, "", false)
 	if strings.Contains(html, `id="send-github"`) {
 		t.Error("page without the client has send to github")
+	}
+	if strings.Contains(html, `data-github=`) {
+		t.Error("page without the client can send comments to github")
 	}
 	if !strings.Contains(html, commitEdit) || !strings.Contains(html, workingEdit) {
 		t.Error("page without the client is missing edit buttons")

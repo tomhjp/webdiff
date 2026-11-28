@@ -395,6 +395,21 @@ func writeSendToGitHubButton(body *strings.Builder, ref repoRef, commits []branc
 		attrs)
 }
 
+// fullBranchView reports whether the diff page shows the same diff as
+// a pull request of the branch: all the commits of the branch, and no
+// changes of the working tree.
+func fullBranchView(commits []branchCommit, selected map[string]bool, working workingTree, viewCommit string, selectionErr error) bool {
+	if selectionErr != nil || viewCommit != "" || len(commits) == 0 {
+		return false
+	}
+	for _, c := range commits {
+		if !selected[c.SHA] {
+			return false
+		}
+	}
+	return !selected["working"] || !working.Changed
+}
+
 // commitViewURL returns the URL of the commit view of commit sha in the
 // checkout at refURL. The URL keeps session number n, so the comments
 // of the commit view go to the same session.

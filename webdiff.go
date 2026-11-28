@@ -2046,8 +2046,22 @@ func renderRepo(w http.ResponseWriter, r *http.Request, ref repoRef) {
 	// floating bottom-right chip just opens the modal; the modal's
 	// footer button does the actual send and is the one that
 	// disables/enables based on comment count.
-	fmt.Fprintf(&body, `<div class="send-bar"><button class="toggle send-btn" type="button" id="send-comments" data-session-n="%d">send to %s (<span class="send-count">0</span>)</button></div>`,
-		sessionN, template.HTMLEscapeString(agentLabel))
+	//
+	// Through the desktop client, the modal can also send the comments
+	// to the pull request on GitHub (see postReview). data-github tells
+	// the modal if the page shows the diff of the pull request: all the
+	// commits of the branch and no changes of the working tree. If it
+	// does not, the line numbers can be different on GitHub.
+	githubAttr := ""
+	if desktop {
+		view := "partial"
+		if fullBranchView(commits, selected, working, viewCommit, selectionErr) {
+			view = "full"
+		}
+		githubAttr = ` data-github="` + view + `"`
+	}
+	fmt.Fprintf(&body, `<div class="send-bar"><button class="toggle send-btn" type="button" id="send-comments" data-session-n="%d"%s>send to %s (<span class="send-count">0</span>)</button></div>`,
+		sessionN, githubAttr, template.HTMLEscapeString(agentLabel))
 
 	if resetErr != nil {
 		fmt.Fprintf(&body, `<p class="selection-reset">The selected changes cannot be shown, so all changes are shown. %s</p>`,

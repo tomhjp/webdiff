@@ -91,6 +91,42 @@ these apps from http://webdiff:8081/. **Do not** let the browser always open
 them from http://webdiff:8080/ or from the sandbox: a page from the sandbox can open
 such a link with no click.
 
+## Review comments to GitHub
+
+Through the client, the review comments modal has a **send to github** row
+above the button that sends the comments to the agent. It opens the review page
+of the actions server. That page shows the GitHub repo, the commit, and each
+comment that it will post, with the name of the agent for the comments that the
+sandbox says an agent wrote. When you click **Post review**, the client posts
+the comments as one review of the pull request, with the
+[GitHub CLI](https://cli.github.com/) (`gh api`) of the laptop. Install `gh` on
+the laptop and log in with `gh auth login`. The repo must be allowed, as for
+**send to github**.
+
+- The client finds the open pull request whose head is the HEAD of the page.
+  To use another pull request, type its number or URL. The head of the pull
+  request must be the HEAD of the page, so that the line numbers agree with
+  GitHub. If they are different, send the branch to GitHub first.
+- A comment on lines that the diff of the pull request shows becomes a comment
+  on those lines. A range of lines that is not in one hunk becomes a comment on
+  its last line. Overall comments, file comments, and comments on lines that
+  GitHub does not show (for example lines from the full context view) go in the
+  body of the review, with their file and lines.
+- **pending** makes a pending review, and the result page links to the files
+  page of the pull request, where you submit it. Else the review is submitted
+  as a comment. You can change the pull request and **pending** on the review
+  page.
+- The modal and the review page show a warning when the diff page does not
+  show the diff of the pull request: not all the commits of the branch are
+  selected, the working tree has changes and is selected, or the page is a
+  commit view.
+
+The diff page cannot know if you posted the review, so it keeps the comments.
+After the post, click **clear sent comments** in the modal. The send includes
+the comments that agents added (see [agent-reviews.md](agent-reviews.md)).
+GitHub gets their text as your review, with no mark that an agent wrote them,
+so read them on the review page first.
+
 ## VS Code extension
 
 `vscode/` has a VS Code extension that does the same from a Remote-SSH window,

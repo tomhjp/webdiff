@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -343,6 +344,93 @@ func TestCheckNotWildcard(t *testing.T) {
 		if err := checkNotWildcard(host); (err == nil) != ok {
 			t.Errorf("checkNotWildcard(%q) = %v", host, err)
 		}
+	}
+}
+
+// TestActionsServerReview makes sure that the review page shows all the
+// comments, and that only a POST from that page posts them.
+func TestActionsServerReview(t *testing.T) {
+	f := newSendFixture(t)
+	gh := &fakeGitHub{
+		responses: map[string]string{
+			"GET repos/owner/proj/pulls/7":                    `{"number": 7, "state": "open", "html_url": "https://github.com/owner/proj/pull/7", "head": {"sha": "` + f.shas[2] + `"}}`,
+			"GET repos/owner/proj/pulls/7/files?per_page=100": `[]`,
+			"POST repos/owner/proj/pulls/7/reviews":           `{"id": 1, "html_url": "https://github.com/owner/proj/pull/7#pullrequestreview-1"}`,
+		},
+	}
+	a, err := newActionsServer(f.sender, f.upstream, "slop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.gh = gh
+	h := a.handler()
+	request := `{"kind":"repos","name":"proj","head":"` + f.shas[2] + `","comments":[` +
+		`{"file":"a","newLine":"1","text":"mine"},` +
+		`{"text":"<script>alert(1)</script>","author":"pi"},` +
+		`{"text":"   "}]}`
+
+	// The diff page sends the form from the proxy origin, with no
+	// token. The page shows the comments, and posts nothing.
+	form := url.Values{
+		"request": {request},
+		"pr":      {"7"},
+		"view":    {"full"},
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://webdiff:8081/github/review", strings.NewReader(form.Encode()))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Origin", "http://webdiff:8080")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	page := w.Body.String()
+	if w.Code != http.StatusOK {
+		t.Fatalf("review page: %d: %s", w.Code, page)
+	}
+	for _, want := range []string{"owner/proj", "<pre>mine</pre>", "&lt;script&gt;alert(1)&lt;/script&gt;", "from pi (agent)", "with no mark for the 1 that the sandbox says agents wrote", `name="pr" value="7"`, a.token} {
+		if !strings.Contains(page, want) {
+			t.Errorf("review page has no %q", want)
+		}
+	}
+	if strings.Contains(page, "<script>alert") {
+		t.Errorf("review page has the script of a comment")
+	}
+	if len(gh.calls) != 0 {
+		t.Fatalf("the review page called GitHub: %v", gh.calls)
+	}
+	m := regexp.MustCompile(`name="request" value="([^"]*)"`).FindStringSubmatch(page)
+	if m == nil {
+		t.Fatal("no request in the form")
+	}
+	laptopRequest := html.UnescapeString(m[1])
+
+	post := func(origin, token string) int {
+		form := url.Values{
+			"token":   {token},
+			"request": {laptopRequest},
+			"pr":      {"https://github.com/owner/proj/pull/7/files"},
+			"pending": {"1"},
+		}
+		r := httptest.NewRequest(http.MethodPost, "http://webdiff:8081/github/review/post", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := post("http://webdiff:8080", a.token); code != http.StatusForbidden {
+		t.Errorf("post from the proxy origin: %d", code)
+	}
+	if code := post("http://webdiff:8081", ""); code != http.StatusForbidden {
+		t.Errorf("post with no token: %d", code)
+	}
+	if len(gh.calls) != 0 {
+		t.Fatalf("a refused post called GitHub: %v", gh.calls)
+	}
+	if code := post("http://webdiff:8081", a.token); code != http.StatusOK {
+		t.Fatalf("post: %d", code)
+	}
+	review, ok := gh.posted.(gitHubReview)
+	if !ok || review.Event != "" || !strings.Contains(review.Body, "mine") || !strings.Contains(review.Body, "alert(1)") {
+		t.Errorf("posted review = %+v", gh.posted)
 	}
 }
 
