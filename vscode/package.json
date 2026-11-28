@@ -1,8 +1,8 @@
 {
-  "name": "webdiff-github",
-  "displayName": "webdiff: GitHub sync",
-  "description": "Send the branch of a Remote-SSH checkout to GitHub, and fetch it back, with the git credentials of this computer.",
-  "version": "0.0.2",
+  "name": "aix",
+  "displayName": "aix: webdiff GitHub sync",
+  "description": "Push the branch of a Remote-SSH checkout to GitHub, and copy a branch back, with aix and the git credentials of this computer.",
+  "version": "0.1.0",
   "publisher": "tomhjp",
   "private": true,
   "license": "UNLICENSED",
@@ -23,48 +23,40 @@
   "contributes": {
     "commands": [
       {
-        "command": "webdiff.sendToGitHub",
-        "title": "Send Branch to GitHub",
-        "category": "webdiff"
+        "command": "aix.sendToGitHub",
+        "title": "Push Branch to GitHub",
+        "category": "aix"
       },
       {
-        "command": "webdiff.fetchFromGitHub",
-        "title": "Fetch Branch from GitHub",
-        "category": "webdiff"
+        "command": "aix.fetchFromGitHub",
+        "title": "Copy Branch from GitHub",
+        "category": "aix"
+      },
+      {
+        "command": "aix.browse",
+        "title": "Open webdiff in an Isolated Browser",
+        "category": "aix"
       }
     ],
     "menus": {
       "commandPalette": [
         {
-          "command": "webdiff.sendToGitHub",
+          "command": "aix.sendToGitHub",
           "when": "remoteName == ssh-remote"
         },
         {
-          "command": "webdiff.fetchFromGitHub",
+          "command": "aix.fetchFromGitHub",
           "when": "remoteName == ssh-remote"
         }
       ]
     },
     "configuration": {
-      "title": "webdiff",
+      "title": "aix",
       "properties": {
-        "webdiff.path": {
+        "aix.path": {
           "type": "string",
-          "default": "webdiff",
-          "description": "Path of the webdiff program on this computer."
-        },
-        "webdiff.githubRepos": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "default": [],
-          "description": "More GitHub repos that webdiff can send to and fetch from, as owner/name or owner/*. webdiff already allows the github.com repos of the checkouts in ~/ai on this computer. The remote host names the repo of a checkout, and it is not trusted, so webdiff refuses all other repos."
-        },
-        "webdiff.githubURL": {
-          "type": "string",
-          "default": "",
-          "description": "URL of the GitHub repo to push to and fetch from. {repo} changes to owner/name. Empty means git@github.com:{repo}.git."
+          "default": "aix",
+          "description": "Path of the aix program on this computer. aix has the sandbox and the GitHub repos in ~/.config/aix/config."
         }
       }
     }

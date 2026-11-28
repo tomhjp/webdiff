@@ -4,17 +4,18 @@
 // The parts of the extension that do not use the vscode module, so
 // that node can test them.
 
+const { spawn } = require('child_process');
+
 /**
- * sshTarget returns the "<host>:<path>" argument of "webdiff github"
- * for a workspace folder URI of a Remote-SSH window, or null for other
- * URIs.
+ * sshTarget returns the ssh host and the path of a workspace folder URI
+ * of a Remote-SSH window, or null for other URIs.
  *
  * Remote-SSH puts the host in the authority: "ssh-remote+<host>". For
  * some hosts, for example a host with a user, it uses the hex form of
  * JSON: "ssh-remote+7b22686f73744e616d65223a22...7d".
  *
  * @param {{scheme: string, authority: string, path: string}} uri
- * @returns {string | null}
+ * @returns {{host: string, path: string} | null}
  */
 function sshTarget(uri) {
   if (uri.scheme !== 'vscode-remote') {
@@ -45,7 +46,19 @@ function sshTarget(uri) {
   if (!uri.path.startsWith('/')) {
     return null;
   }
-  return host + ':' + uri.path;
+  return { host, path: uri.path };
+}
+
+/**
+ * sameHost reports whether the host of a Remote-SSH window is the ssh
+ * host that aix uses. A user in the window host does not count.
+ *
+ * @param {string} windowHost
+ * @param {string} aixHost
+ */
+function sameHost(windowHost, aixHost) {
+  const strip = (/** @type {string} */ h) => h.replace(/^.*@/, '').toLowerCase();
+  return strip(windowHost) === strip(aixHost);
 }
 
 /**
@@ -68,75 +81,130 @@ function plain(text) {
 }
 
 /**
- * shortRef returns the short name of a ref, for example "origin/x"
- * for "refs/remotes/origin/x".
+ * pushDetail returns the text of the dialog that confirms a push, from
+ * the plan of "aix -json push". aix got the facts with git on the
+ * laptop, but the commit subjects and the file names come from the
+ * sandbox, so they go through plain.
  *
- * @param {string} ref
+ * @param {any} p
+ * @returns {string}
  */
-function shortRef(ref) {
-  return ref.replace(/^refs\/(remotes|heads)\//, '');
+function pushDetail(p) {
+  const lines = [];
+  lines.push(p.old ? `This replaces ${p.branch} on GitHub (now ${plain(p.old).slice(0, 12)}).` : `${p.branch} is a new branch on GitHub.`);
+  lines.push('');
+  lines.push(`${p.count} commit${p.count === 1 ? '' : 's'} after ${plain(p.base)}:`);
+  for (const c of p.commits || []) {
+    lines.push(`${plain(c.sha)} ${plain(c.subject)}`);
+  }
+  if (p.count > (p.commits || []).length) {
+    lines.push(`… and ${p.count - p.commits.length} more`);
+  }
+  const files = p.files || [];
+  lines.push('');
+  lines.push(`${files.length + (p.moreFiles || 0)} files:`);
+  for (const f of files.slice(0, 30)) {
+    lines.push(`${plain(f.status)} ${plain(f.path)}`);
+  }
+  if (files.length + (p.moreFiles || 0) > 30) {
+    lines.push(`… and ${files.length + (p.moreFiles || 0) - 30} more`);
+  }
+  if (p.workflows) {
+    lines.push('');
+    lines.push('WARNING: the commits change files in .github/. GitHub can run the workflows of the branch with the secrets of the repo.');
+  }
+  lines.push('');
+  lines.push('Changes that are not committed are not sent.');
+  return lines.join('\n');
 }
 
+/** Cancelled tells that the user stopped the action. */
+class Cancelled extends Error {}
+
 /**
- * fetchMessage returns the message that tells the result of
- * "webdiff github fetch", and if it is a warning.
+ * runAix runs "aix -json <args>" and returns its result. aix writes
+ * JSON lines on stdout. If aix asks to confirm, the line has the plan
+ * and a code: runAix calls confirmPlan with the line, and writes the
+ * code to aix only if confirmPlan returns true. Thus aix does the
+ * action only after the user confirms in VS Code, and aix stays the
+ * only program that does actions.
  *
- * @param {{branch: string, head: string, ref: string, checkout: string, result: string, error?: string}} res
- * @returns {{text: string, warn: boolean}}
+ * @param {string} program
+ * @param {string[]} args
+ * @param {(msg: any) => Promise<boolean>} confirmPlan
+ * @param {(kill: () => void) => void} [onStart]
+ * @returns {Promise<any>}
  */
-function fetchMessage(res) {
-  res = {
-    ...res,
-    branch: plain(res.branch),
-    head: plain(res.head),
-    ref: plain(res.ref),
-    checkout: plain(res.checkout),
-    error: plain(res.error),
-  };
-  const sha = res.head.slice(0, 10);
-  const ref = shortRef(res.ref);
-  switch (res.result) {
-    case 'fast-forward':
-      return {
-        text: `Fast-forwarded ${res.branch} to ${sha} from GitHub.`,
-        warn: false,
-      };
-    case 'up-to-date':
-      return {
-        text: `${res.branch} is up to date with GitHub (${sha}).`,
-        warn: false,
-      };
-    case 'ahead':
-      return {
-        text: `${res.branch} has all the commits of GitHub (${sha}) and more. It did not change.`,
-        warn: false,
-      };
-    case 'diverged':
-      return {
-        text: `${res.branch} and GitHub have different commits. The commits of GitHub are at ${ref} (${sha}): merge or rebase them.`,
-        warn: true,
-      };
-    case 'other-branch':
-      return {
-        text: `Updated ${ref} to ${sha}. The checkout is on ${res.checkout || 'a detached HEAD'}, so it did not change.`,
-        warn: false,
-      };
-    case 'merge-failed':
-      return {
-        text: `Updated ${ref} to ${sha}, but could not fast-forward ${res.branch}: ${res.error}`,
-        warn: true,
-      };
-    default:
-      return {
-        text: `Updated ${ref} to ${sha}.`,
-        warn: false,
-      };
-  }
+function runAix(program, args, confirmPlan, onStart) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, ['-json', ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let stderr = '';
+    let result;
+    let declined = false;
+    /** @type {Promise<void>} */
+    let pending = Promise.resolve();
+    onStart?.(() => {
+      declined = true;
+      child.kill();
+    });
+    child.on('error', (e) => {
+      /** @type {any} */
+      const err = e;
+      reject(err.code === 'ENOENT' ? new Error(`Cannot find ${program}. Install aix on this computer, or set aix.path.`) : e);
+    });
+    child.stderr.on('data', (d) => {
+      if (stderr.length < 64 << 10) {
+        stderr += d;
+      }
+    });
+    child.stdout.on('data', (d) => {
+      out += d;
+      let i;
+      while ((i = out.indexOf('\n')) >= 0) {
+        const line = out.slice(0, i);
+        out = out.slice(i + 1);
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg.result !== undefined) {
+          result = msg.result;
+        } else if (typeof msg.code === 'string') {
+          pending = pending.then(async () => {
+            let ok = false;
+            try {
+              ok = await confirmPlan(msg);
+            } catch {}
+            if (!ok) {
+              declined = true;
+            }
+            child.stdin.end(ok ? msg.code + '\n' : '\n');
+          });
+        }
+      }
+    });
+    child.on('close', (code) => {
+      pending.then(() => {
+        if (declined) {
+          reject(new Cancelled());
+        } else if (code === 0) {
+          resolve(result);
+        } else {
+          reject(new Error(stderr.trim() || `aix exited with status ${code}`));
+        }
+      });
+    });
+  });
 }
 
 module.exports = {
+  Cancelled,
   plain,
+  pushDetail,
+  runAix,
+  sameHost,
   sshTarget,
-  shortRef,
-  fetchMessage,
 };

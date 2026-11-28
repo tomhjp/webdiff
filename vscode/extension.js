@@ -2,31 +2,32 @@
 'use strict';
 
 // This extension runs on the computer of the user, also in a
-// Remote-SSH window ("extensionKind": ["ui"] in package.json). Thus it
-// uses the git credentials of this computer, as the desktop client of
-// webdiff does. It runs "webdiff github", which reaches the checkout on
-// the remote host with ssh.
+// Remote-SSH window ("extensionKind": ["ui"] in package.json). It is a
+// UI for aix, the laptop CLI of webdiff: it runs "aix -json", and aix
+// does all the actions with the credentials of this computer.
 //
 // The remote host (the sandbox) is not trusted (see docs/security.md in
-// webdiff). The user starts each action from the command palette.
-// "webdiff github" checks the GitHub repo against the checkouts in ~/ai
-// on this computer and webdiff.githubRepos.
+// webdiff). The user starts each action from the command palette. aix
+// gets the sandbox and the GitHub repos from its own config, checks all
+// values, and gets the facts of the plan on this computer. aix does the
+// action only when the extension gives it the code of the plan, and the
+// extension does that only after the user clicks in a modal dialog.
 // Text from the sandbox goes through plain() before VS Code shows it.
 
 const vscode = require('vscode');
-const { execFile } = require('child_process');
-const { plain, sshTarget, fetchMessage } = require('./target');
+const { Cancelled, plain, pushDetail, runAix, sameHost, sshTarget } = require('./target');
 
 /** @type {vscode.OutputChannel | undefined} */
 let output;
 
 /** @param {vscode.ExtensionContext} context */
 function activate(context) {
-  output = vscode.window.createOutputChannel('webdiff');
+  output = vscode.window.createOutputChannel('aix');
   context.subscriptions.push(
     output,
-    vscode.commands.registerCommand('webdiff.sendToGitHub', () => report(sendToGitHub())),
-    vscode.commands.registerCommand('webdiff.fetchFromGitHub', () => report(fetchFromGitHub())),
+    vscode.commands.registerCommand('aix.sendToGitHub', () => report(sendToGitHub())),
+    vscode.commands.registerCommand('aix.fetchFromGitHub', () => report(fetchFromGitHub())),
+    vscode.commands.registerCommand('aix.browse', () => report(aix('aix: opening webdiff', ['browse']))),
   );
   if (vscode.env.remoteName === 'ssh-remote') {
     warnUnsafeSettings();
@@ -54,7 +55,7 @@ function warnUnsafeSettings() {
   }
   vscode.window
     .showWarningMessage(
-      `webdiff: the remote host is not trusted. Turn off ${unsafe.join(', ')} in your user settings: they let the remote host use the credentials or the ports of this computer.`,
+      `aix: the remote host is not trusted. Turn off ${unsafe.join(', ')} in your user settings: they let the remote host use the credentials or the ports of this computer.`,
       'Open Settings',
     )
     .then((v) => {
@@ -66,7 +67,7 @@ function warnUnsafeSettings() {
 
 function deactivate() {}
 
-/** @param {Promise<void>} p */
+/** @param {Thenable<any>} p */
 async function report(p) {
   try {
     await p;
@@ -82,11 +83,32 @@ async function report(p) {
   }
 }
 
-class Cancelled extends Error {}
+/**
+ * aix runs "aix -json <args>" with a progress notification, and
+ * returns its result. confirmPlan shows the plan of an action and
+ * returns true if the user confirms it.
+ *
+ * @param {string} title
+ * @param {string[]} args
+ * @param {(msg: any) => Promise<boolean>} [confirmPlan]
+ * @returns {Thenable<any>}
+ */
+function aix(title, args, confirmPlan) {
+  const program = vscode.workspace.getConfiguration('aix').get('path', 'aix') || 'aix';
+  return vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title,
+      cancellable: true,
+    },
+    (_progress, token) =>
+      runAix(program, args, confirmPlan || (async () => false), (kill) => token.onCancellationRequested(kill)),
+  );
+}
 
 /**
- * pickTarget returns the "<host>:<path>" of the workspace folder to
- * use. It prefers the folder of the active editor.
+ * pickTarget returns the path of the workspace folder to use, on the
+ * sandbox of aix. It prefers the folder of the active editor.
  *
  * @returns {Promise<string>}
  */
@@ -118,74 +140,15 @@ async function pickTarget() {
   if (!target) {
     throw new Error(`${folder.name} is not in a Remote-SSH window.`);
   }
-  return target;
-}
-
-/**
- * webdiff runs "webdiff github <args>" and returns the JSON output.
- * It shows a notification with title while it runs. The cancel button
- * stops the program.
- *
- * @param {string} title
- * @param {string[]} args
- * @returns {Thenable<any>}
- */
-function webdiff(title, args) {
-  const cfg = vscode.workspace.getConfiguration('webdiff');
-  const program = cfg.get('path', 'webdiff') || 'webdiff';
-  const githubURL = cfg.get('githubURL', '');
-  /** @type {string[]} */
-  const repos = cfg.get('githubRepos', []);
-  const sub = args[0];
-  const rest = args.slice(1);
-  if (githubURL) {
-    rest.unshift('-github-url', githubURL);
+  // aix takes the sandbox only from its config, so it must be the host
+  // of this window.
+  const where = await aix('aix: finding the sandbox', ['where']);
+  if (!sameHost(target.host, where.host)) {
+    throw new Error(
+      `This window is on ${target.host}, but aix uses the sandbox ${plain(where.host)}. Set "host ${target.host}" in ~/.config/aix/config.`,
+    );
   }
-  rest.unshift('-github-repos', repos.join(','));
-  return vscode.window.withProgress(
-    {
-      location: vscode.ProgressLocation.Notification,
-      title,
-      cancellable: true,
-    },
-    (_progress, token) =>
-      new Promise((resolve, reject) => {
-        const child = execFile(
-          program,
-          ['github', sub, ...rest],
-          {
-            maxBuffer: 16 << 20,
-          },
-          (err, stdout, stderr) => {
-            if (token.isCancellationRequested) {
-              reject(new Cancelled());
-              return;
-            }
-            if (err) {
-              /** @type {any} */
-              const e = err;
-              if (e.code === 'ENOENT') {
-                reject(new Error(`Cannot find ${program}. Install webdiff on this computer, or set webdiff.path.`));
-                return;
-              }
-              const msg = String(stderr).trim() || err.message;
-              if (msg.includes('-github-repos')) {
-                reject(new Error(`${msg} (or set webdiff.githubRepos in the settings of VS Code)`));
-                return;
-              }
-              reject(new Error(msg));
-              return;
-            }
-            try {
-              resolve(JSON.parse(stdout));
-            } catch (e) {
-              reject(new Error(`bad output from ${program}: ${e}`));
-            }
-          },
-        );
-        token.onCancellationRequested(() => child.kill());
-      }),
-  );
+  return target.path;
 }
 
 /**
@@ -193,20 +156,14 @@ function webdiff(title, args) {
  *
  * @param {string} prompt
  * @param {string} value
- * @param {(v: string) => string | undefined} [validate]
  * @returns {Promise<string>}
  */
-async function askBranch(prompt, value, validate) {
+async function askBranch(prompt, value) {
   const branch = await vscode.window.showInputBox({
     title: prompt,
     prompt: 'Name of the branch on GitHub',
     value,
-    validateInput: (v) => {
-      if (!v.trim()) {
-        return 'Type a branch name';
-      }
-      return validate ? validate(v.trim()) : undefined;
-    },
+    validateInput: (v) => (v.trim() ? undefined : 'Type a branch name'),
   });
   if (branch === undefined) {
     throw new Cancelled();
@@ -214,58 +171,31 @@ async function askBranch(prompt, value, validate) {
   return branch.trim();
 }
 
+/**
+ * modal shows a modal dialog and returns true if the user clicks
+ * button.
+ *
+ * @param {string} message
+ * @param {string} detail
+ * @param {string} button
+ */
+async function modal(message, detail, button) {
+  const v = await vscode.window.showInformationMessage(message, { modal: true, detail }, button);
+  return v === button;
+}
+
 async function sendToGitHub() {
-  const target = await pickTarget();
-  const info = await webdiff('webdiff: reading the checkout', ['info', target]);
-  // webdiff checked repo against its allowlist. The other fields
-  // come from the sandbox.
-  info.main = plain(info.main);
-  info.branch = plain(info.branch);
-  if (info.mainRef && info.count === 0) {
-    throw new Error(`There are no commits after ${info.main}. Commit the changes first.`);
-  }
-  const branch = await askBranch(`Send to ${info.repo}`, info.branch, (v) =>
-    v === info.main ? `Cannot send to the main branch ${info.main}` : undefined,
+  const dir = await pickTarget();
+  // aix checked the repo against its config. The branch and HEAD come
+  // from the sandbox: they are only suggestions, and aix push checks
+  // them again.
+  const info = await aix('aix: reading the checkout', ['info', dir]);
+  const branch = await askBranch(`Push to ${info.repo}`, plain(info.branch));
+  const res = await aix(`aix: preparing the push of ${branch}`, ['push', info.repo, branch, dir, info.head], (msg) =>
+    modal(`Push ${msg.plan.count} commit${msg.plan.count === 1 ? '' : 's'} to ${msg.plan.repo} branch ${msg.plan.branch}?`, pushDetail(msg.plan), 'Push'),
   );
-
-  // Show the commits before the push. The push replaces the branch on
-  // GitHub, and the working tree is not sent.
-  let detail = '';
-  if (info.mainRef) {
-    const lines = info.commits.map((/** @type {any} */ c) => `${plain(c.sha).slice(0, 10)} ${plain(c.subject)}`);
-    if (info.count > lines.length) {
-      lines.push(`... and ${info.count - lines.length} more`);
-    }
-    detail = lines.join('\n');
-  } else {
-    detail = `HEAD is ${plain(info.head).slice(0, 10)}. There is no ${info.main} branch to compare with.`;
-  }
-  detail += '\n\nThe commits are as the remote host reports them. This replaces the branch on GitHub. Changes that are not committed are not sent.';
-  const n = info.mainRef ? `${info.count} commit${info.count === 1 ? '' : 's'}` : 'HEAD';
-  const ok = await vscode.window.showInformationMessage(
-    `Send ${n} to ${info.repo} branch ${branch}?`,
-    {
-      modal: true,
-      detail,
-    },
-    'Send',
-  );
-  if (ok !== 'Send') {
-    throw new Cancelled();
-  }
-
-  // -head makes sure that the push sends the commits that the dialog
-  // showed.
-  const res = await webdiff(`webdiff: sending ${branch} to GitHub`, [
-    'send',
-    '-branch',
-    branch,
-    '-head',
-    info.head,
-    target,
-  ]);
   const open = await vscode.window.showInformationMessage(
-    `Sent ${plain(res.head).slice(0, 10)} to ${plain(res.repo)} branch ${plain(res.branch)}.`,
+    `Pushed ${plain(res.head).slice(0, 10)} to ${plain(res.repo)} branch ${plain(res.branch)}.`,
     'Open on GitHub',
   );
   if (open) {
@@ -274,16 +204,17 @@ async function sendToGitHub() {
 }
 
 async function fetchFromGitHub() {
-  const target = await pickTarget();
-  const info = await webdiff('webdiff: reading the checkout', ['info', target]);
-  const branch = await askBranch(`Fetch from ${info.repo}`, plain(info.branch));
-  const res = await webdiff(`webdiff: fetching ${branch} from GitHub`, ['fetch', '-branch', branch, target]);
-  const msg = fetchMessage(res);
-  if (msg.warn) {
-    vscode.window.showWarningMessage(msg.text);
-  } else {
-    vscode.window.showInformationMessage(msg.text);
-  }
+  const dir = await pickTarget();
+  const info = await aix('aix: reading the checkout', ['info', dir]);
+  const branch = await askBranch(`Copy from ${info.repo}`, plain(info.branch));
+  const res = await aix(`aix: fetching ${branch} from GitHub`, ['pull', info.repo, branch, dir], (msg) =>
+    modal(
+      `Copy ${msg.plan.repo} branch ${msg.plan.branch} to the sandbox?`,
+      `${plain(msg.plan.head).slice(0, 12)} ${plain(msg.plan.subject)}\n\nIt goes to ${plain(msg.plan.ref)} in ${plain(msg.plan.dir)}. The checkout does not change.`,
+      'Copy',
+    ),
+  );
+  vscode.window.showInformationMessage(`Copied ${plain(res.branch)} to ${plain(res.ref)}. On the sandbox: git merge --ff-only github/${plain(res.branch)}`);
 }
 
 module.exports = {
