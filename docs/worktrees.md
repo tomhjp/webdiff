@@ -16,3 +16,14 @@ repo's directory, not under their source worktree. An existing local or remote
 branch is checked out as before. API callers can select a source worktree with
 `{"kind":"worktrees", "repo":"<repo>-<worktree>", "branch":"..."}`;
 `kind` defaults to `repos` for existing callers, and `fromMain` is optional.
+
+To review a GitHub pull request, use `{"repo":"<repo>", "pr":<number>}`. Webdiff
+fetches `refs/pull/<number>/head` from the default remote to
+`refs/webdiff/pull/<number>`, and starts the branch `review/pr-<number>` (or
+`branch`, if you set it) there. This also works for a pull request from a fork.
+To get new commits of the pull request later, run this in the worktree:
+
+```
+git fetch <remote> +refs/pull/<number>/head:refs/webdiff/pull/<number>
+git reset --hard refs/webdiff/pull/<number>
+```

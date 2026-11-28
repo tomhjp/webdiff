@@ -570,6 +570,18 @@ func fetchRemoteMain(repo, remote string) error {
 	return nil
 }
 
+// fetchPullHead fetches the head of GitHub pull request n from remote
+// to refs/webdiff/pull/<n>, and returns that ref. The ref is not under
+// refs/remotes/, so "git fetch --prune" does not delete it.
+func fetchPullHead(repo, remote string, n int) (string, error) {
+	ref := "refs/webdiff/pull/" + strconv.Itoa(n)
+	out, err := exec.Command("git", "-C", repo, "fetch", "--no-tags", remote, "+refs/pull/"+strconv.Itoa(n)+"/head:"+ref).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("fetch pull request #%d: %w: %s", n, err, strings.TrimSpace(string(out)))
+	}
+	return ref, nil
+}
+
 // handleWorktreeCreate creates a managed worktree at
 // `<worktreesRoot>/<repo>/<leaf>` from a repo or managed worktree,
 // and reports it under the flattened `<repo>-<leaf>` slug (see
@@ -588,6 +600,12 @@ func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 		Kind     string `json:"kind"`
 		Branch   string `json:"branch"`
 		FromMain bool   `json:"fromMain"`
+		// PR is the number of a GitHub pull request. The new branch
+		// starts at the head of the pull request, from
+		// refs/pull/<PR>/head of the default remote. This also works
+		// for a pull request from a fork. The default branch name is
+		// "review/pr-<PR>".
+		PR int `json:"pr"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
@@ -595,6 +613,13 @@ func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Repo = strings.TrimSpace(req.Repo)
 	req.Branch = strings.TrimSpace(req.Branch)
+	if req.PR < 0 {
+		http.Error(w, "bad pull request number", http.StatusBadRequest)
+		return
+	}
+	if req.PR > 0 && req.Branch == "" {
+		req.Branch = "review/pr-" + strconv.Itoa(req.PR)
+	}
 	if req.Repo == "" || req.Branch == "" {
 		http.Error(w, "repo and branch required", http.StatusBadRequest)
 		return
@@ -642,21 +667,34 @@ func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	remote, hasRemote := defaultRemote(ref.abs)
+	if req.PR > 0 && !hasRemote {
+		http.Error(w, "the repo has no remote to fetch the pull request from", http.StatusBadRequest)
+		return
+	}
 	if hasRemote {
 		if err := fetchRemoteMain(ref.abs, remote); err != nil {
 			http.Error(w, "fetch remote main: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		exec.Command("git", "-C", ref.abs, "fetch", remote, req.Branch).Run()
+		if req.PR == 0 {
+			exec.Command("git", "-C", ref.abs, "fetch", remote, req.Branch).Run()
+		}
 	}
 
 	localExists := exec.Command("git", "-C", ref.abs, "rev-parse", "--verify", "refs/heads/"+req.Branch).Run() == nil
 	remoteBranch := "refs/remotes/" + remote + "/" + req.Branch
-	remoteExists := hasRemote && exec.Command("git", "-C", ref.abs, "rev-parse", "--verify", remoteBranch).Run() == nil
+	remoteExists := hasRemote && req.PR == 0 && exec.Command("git", "-C", ref.abs, "rev-parse", "--verify", remoteBranch).Run() == nil
 
 	var addCmd *exec.Cmd
 	if localExists {
 		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", wtPath, req.Branch)
+	} else if req.PR > 0 {
+		prRef, err := fetchPullHead(ref.abs, remote, req.PR)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", "-b", req.Branch, wtPath, prRef)
 	} else if remoteExists {
 		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", "-b", req.Branch, wtPath, remoteBranch)
 	} else if req.FromMain {
