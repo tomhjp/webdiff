@@ -14,8 +14,6 @@ out of date. If a doc and the code do not agree, the code is correct.
 - [worktrees.md](worktrees.md): managed worktrees.
 - [editor-links.md](editor-links.md): open a checkout in Zed, VS Code, or a
   shell.
-- [desktop-client.md](desktop-client.md): `webdiff client` and **send to
-  github**.
 - [aix.md](aix.md): `aix`, the laptop CLI that opens the web UI in an isolated
   browser, pushes to GitHub, copies from GitHub, and posts reviews; and the VS
   Code extension.

@@ -1335,27 +1335,6 @@
       });
   }
 
-  // ACTIONS is the base URL of the actions server of the desktop client
-  // (webdiff client), or '' if the page does not come through a client.
-  // The actions server is on a different origin, and it does each
-  // action only after a click on its own page (see docs/security.md).
-  // This page can only open those pages.
-  var ACTIONS=document.body.dataset.actions||'';
-  function openActionsPage(path,params){
-    window.open(ACTIONS+path+'?'+new URLSearchParams(params).toString(),'_blank','noopener');
-  }
-
-  // "send to github" is on the diff page only through the desktop
-  // client. It opens the send page of the client, which shows what it
-  // will send, asks for the branch name, and does the send.
-  var sendGitHubBtn=document.getElementById('send-github');
-  if(sendGitHubBtn&&ACTIONS)sendGitHubBtn.addEventListener('click',function(){
-    var d=sendGitHubBtn.dataset;
-    var p={kind:d.kind,name:d.name,branch:d.branch||'',head:d.head};
-    if(d.dirty)p.dirty='1';
-    openActionsPage('/github/send',p);
-  });
-
   // Commit message edits, on all screens. Save
   // changes the message of the commit and makes the commits after it
   // again, so they get new ids. For the working tree, save commits
@@ -1660,9 +1639,10 @@
 
   // The comments of the checkout: the comments of the user (no
   // author) and of agents (the name of the agent). The sandbox keeps
-  // them (see review.go), so all browsers show the same comments. An
-  // agent adds comments with POST /api/review/add. An edit of an agent
-  // comment makes it a comment of the user.
+  // them (see review.go), so all browsers show the same comments, and
+  // aix on the laptop reads them. An agent adds comments with POST
+  // /api/review/add. An edit of an agent comment makes it a comment of
+  // the user.
   var comments=[];
   var commentsSig='';
   function allComments(){return comments}
@@ -2083,7 +2063,7 @@
       backdrop.remove();trySend();
     });
     footer.appendChild(confirm);
-    var github=githubSection(backdrop);
+    var github=githubSection();
 
     function refreshState(){
       var n=allComments().length;
@@ -2142,25 +2122,21 @@
     document.body.appendChild(backdrop);
   }
 
-  // githubSection returns the part of the comments modal that sends
-  // the comments to the pull request on GitHub in place of the agent,
-  // or null. It is there only through the desktop client. This page
-  // cannot post the review: it opens the review page of the actions
-  // server of the client (see docs/security.md), which shows all the
-  // comments and posts them only after a click there. The client finds
-  // the open pull request whose head is the HEAD of the page, or uses
-  // the number in the input. Comments on lines that the diff of the pull
-  // request does not show go in the body of the review.
-  //
-  // This page cannot know if the user posted the review, so it does not
-  // remove the comments. It shows a button that removes them.
-  function githubSection(backdrop){
-    var view=sendBtn&&sendBtn.dataset.github;
-    var src=document.getElementById('send-github');
-    if(!view||!src||!ACTIONS)return null;
-    var d=src.dataset;
+  // githubSection returns the part of the comments modal that copies
+  // an aix command, which posts the comments to the pull request on
+  // GitHub as a pending review, or null. This page cannot post the
+  // review: the sandbox is not trusted (see docs/security.md). The user
+  // pastes the command in a terminal on the laptop. aix reads the
+  // comments of the checkout from the sandbox, shows all of them, and
+  // asks before the post. After the post, it deletes the posted
+  // comments, and the next poll of this page shows that. aix finds the
+  // open pull request whose head is HEAD, or uses the number in the
+  // input.
+  function githubSection(){
+    var d=sendBtn&&sendBtn.dataset;
+    if(!d||!d.github||!d.ghRepo||!d.dir)return null;
     var el=document.createElement('div');el.className='modal-github';
-    if(view!=='full'){
+    if(d.github!=='full'){
       var warn=document.createElement('p');warn.className='modal-note modal-warning';
       warn.textContent='This page does not show all the commits of the branch, or it shows changes of the working tree. The line numbers on GitHub can be different.';
       el.appendChild(warn);
@@ -2168,69 +2144,31 @@
     var row=document.createElement('div');row.className='modal-github-row';
     var pr=document.createElement('input');pr.type='text';pr.className='modal-input modal-github-pr';
     pr.placeholder='PR # (find by HEAD)';pr.spellcheck=false;pr.autocapitalize='off';
-    pr.title='the number or URL of the pull request; empty finds the open pull request whose head is '+(d.head||'').slice(0,12);
-    var pendingLbl=document.createElement('label');pendingLbl.className='modal-github-pending';
-    var pending=document.createElement('input');pending.type='checkbox';
-    pendingLbl.title='make a pending review, and submit it on GitHub';
-    pendingLbl.appendChild(pending);pendingLbl.appendChild(document.createTextNode(' pending'));
+    pr.title='the number or URL of the pull request; empty finds the open pull request whose head is HEAD';
     var go=document.createElement('button');go.type='button';go.className='toggle github-send-btn';
-    row.appendChild(pr);row.appendChild(pendingLbl);row.appendChild(go);
+    row.appendChild(pr);row.appendChild(go);
     el.appendChild(row);
-    var status=document.createElement('p');status.className='modal-note';status.hidden=true;
-    el.appendChild(status);
-    function showStatus(text,cls){
-      status.hidden=false;
-      status.className='modal-note'+(cls?' '+cls:'');
-      status.textContent=text;
+    var note=document.createElement('p');note.className='modal-note';
+    note.textContent='Paste the command in a terminal on your laptop. aix shows the comments, asks, posts a pending review, and then deletes the posted comments here.';
+    el.appendChild(note);
+    function update(){
+      var v=pr.value.trim(),m=v.match(/(?:^#?|\/pull\/)(\d+)(?:[\/#?].*)?$/);
+      var bad=v!==''&&!m;
+      go.setAttribute('data-copy','aix review '+d.ghRepo+' '+d.dir+(m?' '+m[1]:''));
+      pr.classList.toggle('modal-input-error',bad);
+      return !bad;
     }
-    function prNumber(){
-      var v=pr.value.trim();
-      if(!v)return 0;
-      var m=v.match(/(?:^#?|\/pull\/)(\d+)(?:[\/#?].*)?$/);
-      return m?parseInt(m[1],10):-1;
-    }
-    function send(){
-      var comments=allComments();
-      if(comments.length===0)return;
-      var n=prNumber();
-      if(n<0){showStatus('Type the number or the URL of a pull request.','modal-error');pr.focus();return}
-      var form=document.createElement('form');
-      form.method='post';form.action=ACTIONS+'/github/review';form.target='_blank';form.rel='noopener';
-      var fields={
-        request:JSON.stringify({kind:d.kind,name:d.name,head:d.head,comments:comments.map(function(c){
-          return {file:c.file||'',oldLine:c.oldLine||'',newLine:c.newLine||'',text:c.text,author:c.author||''};
-        })}),
-        pr:pr.value.trim(),
-        pending:pending.checked?'1':'',
-        view:view
-      };
-      Object.keys(fields).forEach(function(k){
-        var inp=document.createElement('input');inp.type='hidden';inp.name=k;inp.value=fields[k];form.appendChild(inp);
-      });
-      document.body.appendChild(form);form.submit();form.remove();
-      showStatus('Check the comments and post the review on the page of the webdiff client. After that, clear the sent comments here.');
-      var clear=document.createElement('button');clear.type='button';clear.className='toggle';
-      clear.textContent='clear sent comments ('+comments.length+')';
-      clear.addEventListener('click',function(){
-        // Remove only the comments that were sent. The user can add
-        // more in the meantime.
-        removeSent(comments);
-        renderAllBubbles();refreshSendBtn();
-        backdrop.remove();
-      });
-      status.appendChild(document.createTextNode(' '));status.appendChild(clear);
-    }
-    go.addEventListener('click',send);
+    pr.addEventListener('input',update);
     pr.addEventListener('keydown',function(ev){
       // Do not let the review shortcut of the page see Enter.
-      if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();if(!go.disabled)send()}
+      if(ev.key==='Enter'){ev.preventDefault();ev.stopPropagation();if(update()&&!go.disabled)go.click()}
     });
+    update();
     return {
       el:el,
       refresh:function(n){
-        go.textContent='send to github ('+n+')';
-        go.disabled=n===0||!d.head;
-        if(!d.head)go.title='the branch has no commits';
+        go.textContent='copy GitHub command ('+n+')';
+        go.disabled=n===0;
       }
     };
   }
@@ -2277,8 +2215,9 @@
 // Copy-to-clipboard for any [data-copy] element: the repo/worktree rows
 // on the home page, the file-browser breadcrumb, and the buttons that
 // copy aix commands (see cmd/aix). One listener on the document also
-// covers buttons that the page adds later. Feedback is a short toast
-// with the copied text, so the user sees the command before the paste.
+// covers buttons that the page adds later, for example in the comments
+// modal. Feedback is a short toast with the copied text, so the user
+// sees the command before the paste.
 //
 // webdiff serves plain HTTP on a tailscale IP, which is not a secure
 // context, so navigator.clipboard is undefined here and the execCommand

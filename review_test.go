@@ -259,6 +259,20 @@ func TestFormatPromptAuthor(t *testing.T) {
 	}
 }
 
+const testPatch = `@@ -1,4 +1,5 @@
+ one
+-two
++TWO
++2.5
+ three
+ four
+@@ -20,3 +21,3 @@ func f() {
+ a
+-b
++B
+ c
+\ No newline at end of file`
+
 func TestWriteNumberedDiff(t *testing.T) {
 	lines := parseCanonical([]byte(testPatch))
 	var b strings.Builder

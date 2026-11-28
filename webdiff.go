@@ -1890,11 +1890,6 @@ func renderRepo(w http.ResponseWriter, r *http.Request, ref repoRef) {
 	}
 	paneID, _, liveAgent := repoStreamPane(r.Context(), repo, sessionN)
 
-	// desktop tells that the page comes through the desktop client
-	// (see runClient). Only then does the page show "send to github",
-	// which links to the actions server of the client.
-	desktop := clientActionsBase(r) != ""
-
 	// Which agent this page's copy names. A running session wins — it's
 	// a fact, not a preference — otherwise it's the `?agent=` the spawn
 	// picker will act on, defaulting to the -agent flag's value.
@@ -1997,9 +1992,8 @@ func renderRepo(w http.ResponseWriter, r *http.Request, ref repoRef) {
 	if len(files) > 0 {
 		body.WriteString(`<button class="toggle icon-btn" type="button" id="toggle-all" title="expand all" aria-label="expand all"><svg class="icon" aria-hidden="true"><use href="#icon-expand-all"/></svg></button>`)
 	}
-	if desktop {
-		writeSendToGitHubButton(&body, ref, commits, working)
-	}
+	ghRepo := checkoutGitHubRepo(ref.abs)
+	writePushButton(&body, ref, ghRepo, commits)
 	body.WriteString(`</div>`)
 	if ref.kind == "worktrees" {
 		fmt.Fprintf(&body, `<button class="toggle danger diff-remove" type="button" id="wt-remove-btn" data-name="%s" title="remove this worktree">remove</button>`,
@@ -2017,18 +2011,20 @@ func renderRepo(w http.ResponseWriter, r *http.Request, ref repoRef) {
 	// footer button does the actual send and is the one that
 	// disables/enables based on comment count.
 	//
-	// Through the desktop client, the modal can also send the comments
-	// to the pull request on GitHub (see postReview). data-github tells
-	// the modal if the page shows the diff of the pull request: all the
-	// commits of the branch and no changes of the working tree. If it
-	// does not, the line numbers can be different on GitHub.
+	// If the checkout has a GitHub repo, the modal can also make an aix
+	// command that posts the comments to the pull request on GitHub
+	// (see cmd/aix). data-github tells the modal if the page shows the
+	// diff of the pull request: all the commits of the branch and no
+	// changes of the working tree. If it does not, the line numbers
+	// can be different on GitHub.
 	githubAttr := ""
-	if desktop {
+	if ghRepo != "" && len(commits) > 0 && aixPath(ref.abs) {
 		view := "partial"
 		if fullBranchView(commits, selected, working, viewCommit, selectionErr) {
 			view = "full"
 		}
-		githubAttr = ` data-github="` + view + `"`
+		githubAttr = fmt.Sprintf(` data-github="%s" data-gh-repo="%s" data-dir="%s"`, view,
+			template.HTMLEscapeString(ghRepo), template.HTMLEscapeString(ref.abs))
 	}
 	fmt.Fprintf(&body, `<div class="send-bar"><button class="toggle send-btn" type="button" id="send-comments" data-session-n="%d"%s>send to %s (<span class="send-count">0</span>)</button></div>`,
 		sessionN, githubAttr, template.HTMLEscapeString(agentLabel))
@@ -2158,28 +2154,6 @@ func writePage(w http.ResponseWriter, r *http.Request, body string) {
 	writePageForAgent(w, r, body, agentName)
 }
 
-// clientActionsBase returns the base URL of the actions server of the
-// desktop client (see runClient), from the header that the client adds
-// to each request, or "" if the request does not come through a client.
-// The pages use it only for links to the actions server, which makes
-// its own checks.
-func clientActionsBase(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
-	v := r.Header.Get(clientHeader)
-	u, err := url.Parse(v)
-	if err != nil || u.Scheme != "http" || !actionsHostRE.MatchString(u.Host) || u.User != nil ||
-		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return ""
-	}
-	return "http://" + u.Host
-}
-
-// actionsHostRE matches the host and port of the actions server: a
-// host name, an IPv4 address, or an IPv6 address in brackets.
-var actionsHostRE = regexp.MustCompile(`^([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\]):[0-9]{1,5}$`)
-
 // writePageForAgent renders the page with data-agent-name set to agent
 // rather than the global default, so client-side copy on a page tied to
 // a live session names the agent actually running there.
@@ -2192,7 +2166,6 @@ func writePageForAgent(w http.ResponseWriter, r *http.Request, body, agent strin
 		IconSprite  template.HTML
 		Body        template.HTML
 		AgentName   string
-		Actions     string
 	}{
 		StyleCSS:    template.CSS(styleCSS),
 		Xterm256CSS: template.CSS(xterm256),
@@ -2200,7 +2173,6 @@ func writePageForAgent(w http.ResponseWriter, r *http.Request, body, agent strin
 		IconSprite:  template.HTML(iconSprite),
 		Body:        template.HTML(body),
 		AgentName:   agent,
-		Actions:     clientActionsBase(r),
 	}
 	if err := pageTmpl.Execute(w, data); err != nil {
 		// Header is already written; logging is the best we can do.
@@ -2573,20 +2545,6 @@ func main() {
 		}
 		return
 	}
-	if len(args) > 0 && args[0] == "github" {
-		if err := runGitHub(args[1:]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(args) > 0 && args[0] == "client" {
-		if err := runClient(args[1:]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
 
 	defaultBranchPrefix = strings.TrimSpace(*branchPrefixFlag)
 	for _, name := range strings.Split(*onMainFlag, ",") {
@@ -2706,7 +2664,7 @@ func main() {
 
 	apiMux := http.NewServeMux()
 	registerAgentRoutes(apiMux)
-	registerGitRoutes(apiMux)
+	apiMux.HandleFunc("/api/commits/message", handleCommitMessage)
 	registerReviewRoutes(apiMux)
 
 	// safeweb's DefaultCSP is strict-by-default; everything except

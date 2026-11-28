@@ -3,8 +3,8 @@
 An agent on the sandbox can add review comments to the diff page of a checkout.
 The page shows them in place, with the name of the agent, next to the comments
 that you write. You then decide what to do with each comment: send it to an
-agent session, send it to the GitHub pull request through the
-[desktop client](desktop-client.md), edit it, or delete it.
+agent session, send it to the GitHub pull request with [aix](aix.md) on the
+laptop, edit it, or delete it.
 
 The agent cannot send comments anywhere. The API only stores the comments on
 the sandbox. The sandbox has no GitHub credentials (see
@@ -28,16 +28,17 @@ use this API.
 - **send to <agent>** sends the agent comments with your comments, and then
   deletes them. In the prompt to an agent, an agent comment has "(from <name>)"
   after its location.
-- **send to github** opens the review page of the desktop client, which shows
-  all the comments. The client posts them only after you click **Post review**
-  there. GitHub gets the text only, as your review. After the post, **clear sent
-  comments** deletes them on the diff page.
+- **copy GitHub command** copies an `aix review` command. Run it on the
+  laptop. `aix` reads all the comments of the checkout with `/api/review/list`,
+  shows them, and posts them as a pending review only after you give its code.
+  GitHub gets the text only, as your review. After the post, `aix` deletes the
+  posted comments, and the page shows that at its next poll.
 
 Your comments and the comments of agents are kept for each checkout, in
 `<user cache dir>/webdiff/review/<kind>-<name>.json` on the sandbox. Your
 comments have no author. They are not in the browser, so all browsers show the
-same comments. An old version of the page kept your comments in the browser:
-the page moves them to the sandbox when it loads.
+same comments, and `aix` can read them. An old version of the page kept your
+comments in the browser: the page moves them to the sandbox when it loads.
 
 The author of a comment is what the sandbox tells. An agent can change the
 file, so the author is only information, not a proof.
@@ -122,5 +123,4 @@ and makes it a comment of the user. The response has `comment`.
 `POST /api/worktrees/create` with `{"repo": "<repo>", "pr": <number>}` makes a
 worktree at the head of the pull request (see [worktrees.md](worktrees.md)).
 That works also for pull requests from forks. Then an agent can review the
-worktree, and you can send the comments to the pull request with the desktop
-client.
+worktree, and you can send the comments to the pull request with `aix review`.

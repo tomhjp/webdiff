@@ -246,11 +246,13 @@ The body of &lt;a&gt;.</pre>`
 	})
 }
 
-// Through the desktop client, the diff page has a "send to github"
-// button. Without the client it does not. The commit messages have edit
-// buttons in both cases, also one for the working tree.
-func TestDiffEditAndSendControls(t *testing.T) {
-	_, wt := renameTestWorktree(t)
+// If the checkout has a GitHub repo, the diff page has a button that
+// copies an aix push command, and the comments modal can make an aix
+// review command. Without a GitHub repo it has neither. The commit
+// messages have edit buttons in both cases, also one for the working
+// tree.
+func TestDiffEditAndPushControls(t *testing.T) {
+	repo, wt := renameTestWorktree(t)
 	selectionWrite(t, wt, "a", "a\n")
 	selectionGit(t, wt, "add", "a")
 	selectionGit(t, wt, "commit", "-qm", "add a")
@@ -260,12 +262,9 @@ func TestDiffEditAndSendControls(t *testing.T) {
 	if !ok {
 		t.Fatal("cannot resolve worktree")
 	}
-	render := func(t *testing.T, query string, desktop bool) string {
+	render := func(t *testing.T, query string) string {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, ref.url+query, nil)
-		if desktop {
-			r.Header.Set(clientHeader, "http://webdiff:8081")
-		}
 		w := httptest.NewRecorder()
 		renderRepo(w, r, ref)
 		if w.Code != http.StatusOK {
@@ -276,46 +275,40 @@ func TestDiffEditAndSendControls(t *testing.T) {
 	commitEdit := `<button class="toggle commit-edit" type="button" data-commit="` + head + `"`
 	workingEdit := `data-commit="working"`
 
-	html := render(t, "", true)
-	if !strings.Contains(html, `id="send-github" data-kind="worktrees" data-name="repo-source"`) ||
-		!strings.Contains(html, `data-head="`+head+`" data-commits="1"`) ||
-		!strings.Contains(html, `data-dirty="1">send to github</button>`) {
-		t.Error("missing or wrong send to github button")
-	}
-	// The working tree has changes, so the page does not show the diff
-	// of a pull request.
-	if !strings.Contains(html, `id="send-comments" data-session-n="1" data-github="partial">`) {
-		t.Error("send-comments does not tell that the view is partial")
-	}
-	if html := render(t, "?changes="+head, true); !strings.Contains(html, `data-github="full">`) {
-		t.Error("send-comments does not tell that the view is full")
-	}
-	if !strings.Contains(html, `<div class="commit-messages" data-kind="worktrees" data-name="repo-source">`) {
-		t.Error("commit messages have no checkout")
+	html := render(t, "")
+	if strings.Contains(html, `id="push-github"`) || strings.Contains(html, `data-github=`) {
+		t.Error("checkout with no GitHub repo has GitHub controls")
 	}
 	if !strings.Contains(html, commitEdit) || !strings.Contains(html, workingEdit) {
 		t.Error("missing edit buttons")
 	}
 
+	selectionGit(t, repo, "remote", "add", "origin", "git@github.com:owner/proj.git")
+	html = render(t, "")
+	want := `id="push-github" data-copy="aix push owner/proj tomhjp/source ` + ref.abs + ` ` + head + `"`
+	if !strings.Contains(html, want) {
+		t.Errorf("missing or wrong push button; want %s", want)
+	}
+	// The working tree has changes, so the page does not show the diff
+	// of a pull request.
+	if !strings.Contains(html, `id="send-comments" data-session-n="1" data-github="partial" data-gh-repo="owner/proj" data-dir="`+ref.abs+`">`) {
+		t.Error("send-comments does not tell that the view is partial")
+	}
+	if html := render(t, "?changes="+head); !strings.Contains(html, `data-github="full"`) {
+		t.Error("send-comments does not tell that the view is full")
+	}
+	if !strings.Contains(html, `<div class="commit-messages" data-kind="worktrees" data-name="repo-source">`) {
+		t.Error("commit messages have no checkout")
+	}
+
 	// The working tree has an entry also with no commit selected.
-	html = render(t, "?changes=working", true)
+	html = render(t, "?changes=working")
 	if !strings.Contains(html, `id="commit-messages"`) || !strings.Contains(html, workingEdit) || strings.Contains(html, commitEdit) {
 		t.Error("working tree entry is wrong with only the working tree selected")
 	}
 	// The commit view has no working tree entry.
-	html = render(t, "?commit="+head, true)
+	html = render(t, "?commit="+head)
 	if !strings.Contains(html, commitEdit) || strings.Contains(html, workingEdit) {
 		t.Error("commit view edit buttons are wrong")
-	}
-
-	html = render(t, "", false)
-	if strings.Contains(html, `id="send-github"`) {
-		t.Error("page without the client has send to github")
-	}
-	if strings.Contains(html, `data-github=`) {
-		t.Error("page without the client can send comments to github")
-	}
-	if !strings.Contains(html, commitEdit) || !strings.Contains(html, workingEdit) {
-		t.Error("page without the client is missing edit buttons")
 	}
 }

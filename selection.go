@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -359,41 +360,32 @@ type commitEdit struct {
 	Working bool
 }
 
-// writeSendToGitHubButton writes the "send to github" button of the
-// diff page. The desktop client does the send (see githubSender). The
-// button sends the commits of the branch, up to HEAD. It does not send
-// the working tree. commits are the commits of the branch, the oldest
-// first, and working tells about the working tree.
-func writeSendToGitHubButton(body *strings.Builder, ref repoRef, commits []branchCommit, working workingTree) {
+// writePushButton writes the button that copies the aix command that
+// pushes HEAD of the checkout to a branch of the GitHub repo ghRepo
+// (see cmd/aix). The user pastes the command in a terminal of the
+// laptop, and aix shows the commits and asks before the push. The
+// command sends the commits of the branch, up to HEAD, and not the
+// working tree. commits are the commits of the branch, the oldest
+// first. The button is not there if the checkout has no GitHub repo or
+// no commits.
+func writePushButton(body *strings.Builder, ref repoRef, ghRepo string, commits []branchCommit) {
+	if ghRepo == "" || len(commits) == 0 || !aixPath(ref.abs) {
+		return
+	}
 	remote, _ := defaultRemote(ref.abs)
-	main := mainBranch(ref.abs, remote)
 	branch := currentBranch(ref.abs)
-	if branch == "HEAD" || branch == "unknown" || branch == main {
-		branch = ""
+	if branch == "HEAD" || branch == "unknown" || branch == mainBranch(ref.abs, remote) || !aixBranchRE.MatchString(branch) {
+		branch = "BRANCH"
 	}
-	head := ""
-	if len(commits) > 0 {
-		head = commits[len(commits)-1].SHA
-	}
-	attrs := ""
-	title := "push the commits of this branch to a branch on GitHub"
-	if head == "" {
-		attrs = " disabled"
-		title = "the branch has no commits to send"
-	}
-	if working.Changed {
-		attrs += ` data-dirty="1"`
-	}
-	fmt.Fprintf(body, `<button class="toggle" type="button" id="send-github" data-kind="%s" data-name="%s" data-branch="%s" data-main="%s" data-head="%s" data-commits="%d" title="%s"%s>send to github</button>`,
-		template.HTMLEscapeString(ref.kind),
-		template.HTMLEscapeString(ref.name),
-		template.HTMLEscapeString(branch),
-		template.HTMLEscapeString(main),
-		template.HTMLEscapeString(head),
-		len(commits),
-		template.HTMLEscapeString(title),
-		attrs)
+	head := commits[len(commits)-1].SHA
+	cmd := "aix push " + ghRepo + " " + branch + " " + ref.abs + " " + head
+	fmt.Fprintf(body, `<button class="toggle" type="button" id="push-github" data-copy="%s" title="copy a command that pushes HEAD (%.12s) to a branch of %s on GitHub; paste it in a terminal on your laptop">copy push command</button>`,
+		template.HTMLEscapeString(cmd), head, template.HTMLEscapeString(ghRepo))
 }
+
+// aixBranchRE is the pattern of the branch names that aix accepts (see
+// cmd/aix). A name that matches needs no shell quotes.
+var aixBranchRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/+-]{0,199}$`)
 
 // fullBranchView reports whether the diff page shows the same diff as
 // a pull request of the branch: all the commits of the branch, and no

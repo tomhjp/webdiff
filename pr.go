@@ -10,9 +10,11 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -761,4 +763,34 @@ func prBadgeHTML(pr *pullRequest, withRepo bool) string {
 	}
 	b.WriteString(`</a>`)
 	return b.String()
+}
+
+// gitHubRepo returns the owner/name of the GitHub repo of the remote
+// URL remote. It accepts URLs of GitHub, for example
+// "git@github.com:owner/name.git" and "https://github.com/owner/name",
+// and also URLs of mirrors and proxies of GitHub that keep the
+// owner/name path, for example "git://proxy.example/owner/name.git".
+// It uses the last two segments of the path.
+func gitHubRepo(remote string) (string, error) {
+	p := remote
+	if u, err := url.Parse(remote); err == nil && u.Scheme != "" && u.Host != "" {
+		p = u.Path
+	} else if i := strings.Index(remote, ":"); i > 0 && !strings.Contains(remote[:i], "/") {
+		// The scp form, for example "git@github.com:owner/name.git".
+		p = remote[i+1:]
+	}
+	p = strings.TrimSuffix(strings.Trim(p, "/"), ".git")
+	parts := strings.Split(p, "/")
+	if len(parts) < 2 || !validRepoSegment(parts[len(parts)-2]) || !validRepoSegment(parts[len(parts)-1]) {
+		return "", fmt.Errorf("cannot find the GitHub repo of remote %q", remote)
+	}
+	return parts[len(parts)-2] + "/" + parts[len(parts)-1], nil
+}
+
+var repoSegmentRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+
+// validRepoSegment reports whether s can be the owner or the name of a
+// GitHub repo.
+func validRepoSegment(s string) bool {
+	return repoSegmentRE.MatchString(s)
 }

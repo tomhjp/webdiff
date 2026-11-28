@@ -11,10 +11,11 @@ It also opens the web UI of the sandbox in an isolated browser, and opens a
 checkout in Zed, VS Code, or a shell. The [VS Code extension](#vs-code) is a UI
 for `aix`.
 
-Run `aix` in a terminal on the laptop. For a push, a copy, or a review, `aix`
-shows what it will do, from data that it got on the laptop, and asks you to
-type a random code. Read [security.md](security.md) for the reasons for this
-design.
+Where a page of webdiff offers one of these actions, it has a button that
+copies an `aix` command. Paste the command in a terminal on the laptop. For a
+push, a copy, or a review, `aix` shows what it will do, from data that it got on
+the laptop, and asks you to type a random code. Read
+[security.md](security.md) for the reasons for this design.
 
 The code is in `cmd/aix`. It uses only the Go standard library, `git`, `ssh`,
 and `gh`, so that you can read all of it.
@@ -82,8 +83,10 @@ site does not open in it; copy the link to your normal browser.
 
 ### `aix push <owner/name> <branch> <dir> <sha>`
 
-Pushes HEAD of the checkout `<dir>` on the sandbox to `<branch>` of the GitHub
-repo.
+The **copy push command** button on the diff page copies this command. It
+pushes HEAD of the checkout `<dir>` on the sandbox to `<branch>` of the GitHub
+repo. If the checkout is on its main branch or has no branch, the command has
+`BRANCH` in place of the name: change it before you press Enter.
 
 1. `aix` fetches the default branch of the repo from GitHub, and HEAD of `<dir>`
    from the sandbox, into a bare repo in `~/.cache/aix/` (on macOS,
@@ -108,7 +111,8 @@ commits go to the sandbox, so copy only a branch that the sandbox can have.
 
 ### `aix review <owner/name> <dir> [<pr>]`
 
-`aix` reads the review comments of the checkout (yours and those of
+In the comments modal of the diff page, **copy GitHub command** copies this
+command. `aix` reads the review comments of the checkout (yours and those of
 agents) from `/api/review/list` on the sandbox. It finds the pull request (the
 number, or else the open pull request whose head is HEAD of the checkout), and
 shows each comment. The head of the pull request must be HEAD of the checkout.
@@ -155,3 +159,16 @@ The host of the window must be the sandbox of `aix` (`aix where`). If they are
 different, set `host` in the config of `aix`. The setting `aix.path` is the
 path of `aix`. The extension also warns about VS Code settings that give
 laptop credentials or ports to the sandbox (see [security.md](security.md)).
+
+## Remove the old desktop client
+
+`webdiff client`, `webdiff github`, and the `webdiff://` URL handler are gone.
+On the laptop:
+
+```
+rm -rf ~/Library/Caches/webdiff/send
+rm -rf "$HOME/Applications/webdiff URL Handler.app" "$HOME/Library/Application Support/webdiff"
+```
+
+Uninstall the old **webdiff: GitHub sync** extension, and remove the `webdiff`
+line from `/etc/hosts` if you added one.

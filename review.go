@@ -25,10 +25,10 @@ import (
 // for each checkout: the comments that the user writes on the diff page
 // (with no author), and the comments that agents add with
 // /api/review/add (with the name of the agent). Thus all browsers show
-// the same comments. The user sends, edits, or deletes all comments
-// in the same way. The agent cannot send comments anywhere: only the
-// user can send them to an agent session or, through the desktop
-// client, to GitHub.
+// the same comments, and aix on the laptop reads them with
+// /api/review/list. The user sends, edits, or deletes all comments in
+// the same way. The agent cannot send comments anywhere: only the user
+// can send them to an agent session or, with aix, to GitHub.
 //
 // The author is what the sandbox tells. The sandbox is not trusted, so
 // the author is only information.
@@ -333,9 +333,10 @@ func handleReviewAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleReviewDelete deletes review comments. The diff page calls it
-// when the user deletes or sends a comment. An agent can call it to
-// take back its comments. With all, it deletes all the comments of
-// agents, but not the comments of the user.
+// when the user deletes or sends a comment, and aix calls it after it
+// posts comments to GitHub. An agent can call it to take back its
+// comments. With all, it deletes all the comments of agents, but not
+// the comments of the user.
 func handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed", nil)
@@ -557,6 +558,22 @@ func (s diffLineSet) check(c Comment) error {
 		}
 	}
 	return nil
+}
+
+// parseLineRange parses "n" or "a-b".
+func parseLineRange(s string) (start, end int, ok bool) {
+	a, b, isRange := strings.Cut(s, "-")
+	start, err := strconv.Atoi(a)
+	if err != nil || start <= 0 {
+		return 0, 0, false
+	}
+	end = start
+	if isRange {
+		if end, err = strconv.Atoi(b); err != nil || end < start {
+			return 0, 0, false
+		}
+	}
+	return start, end, true
 }
 
 // reviewSaveRequest is the body of POST /api/review/save.

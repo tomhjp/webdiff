@@ -224,5 +224,5 @@ Reply with:
 - What you ran (build, tests, a reproduction), and what you did not examine.
 
 Remind the user that the comments are only on webdiff. To send them to GitHub,
-the user uses **send to github** in the comments modal of `webdiff client` on
-the laptop.
+the user makes an `aix review` command in the comments modal, and runs it on the
+laptop.

@@ -579,15 +579,15 @@ details .term-container { margin: 0 }
 .modal-footer .send-btn:disabled { background: transparent; color: var(--muted); border-color: var(--border); cursor: not-allowed }
 .modal-footer .send-btn:disabled:hover { background: transparent; color: var(--muted) }
 
-/* Through the desktop client, the comments modal can send the comments
-   to the pull request on GitHub. The row is above the footer, apart
+/* If the checkout has a GitHub repo, the comments modal can make an aix
+   command that posts the comments to the pull request on GitHub. The row is above the footer, apart
    from the agent send button, so Enter still sends to the agent. */
 .modal-github { padding: 8px 12px; border-top: 1px solid var(--border) }
 .modal-github .modal-note { margin: 0 0 6px }
 .modal-github .modal-note:last-child { margin: 6px 0 0 }
 .modal-github-row { display: flex; align-items: center; gap: 8px; justify-content: flex-end }
 .modal-github-pr { flex: 0 1 180px }
-.modal-github-pending { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; white-space: nowrap }
+.modal-command { font-family: ui-monospace, monospace; word-break: break-all; color: var(--fg) }
 /* The toast shows the text that a [data-copy] button copied, so the user
    sees an aix command before the paste. */
 .copy-toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(90vw, 900px); padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; z-index: 1000; box-shadow: 0 2px 8px rgba(0,0,0,.25) }
