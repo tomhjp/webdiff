@@ -23,3 +23,8 @@ make this copy again:
 
 Remove this copy, and the `replace` directive, when an upstream release
 writes 24-bit colours.
+
+webdiff also adds `styled.go` and `styled_test.go`, which are not upstream:
+`Screen.StyledLines` returns the screen as lines of styled runs, for the
+native clients of the split (`docs/split/README.md`). Keep the two files when
+you make this copy again.
