@@ -2535,6 +2535,10 @@ func main() {
 	prPollFlag := flag.Duration("pr-poll", 15*time.Minute, "interval of the git ls-remote poll for the pull requests of repos that maintner does not watch, or of all repos with no -maintner, while a branch of the repo has a commit from the last 3 hours; 0 turns the poll off")
 	prPollIdleFlag := flag.Duration("pr-poll-idle", 24*time.Hour, "interval of the git ls-remote poll for a repo with no commit on its branches in the last 3 hours")
 	gitProxyFlag := flag.String("git-proxy", "", "base URL of a read-only git proxy (e.g. git://rogitproxy.corp.ts.net) that the pull request poll uses for private repos; it tries public GitHub first")
+	sandboxAPIPortFlag := flag.String("sandbox-api-port", "", "port of the sandbox service for wdd (docs/split/README.md) on the Tailscale IPs of the node; needs -hub-nodes; empty turns it off")
+	hubNodesFlag := flag.String("hub-nodes", "", "comma-separated stable node IDs of the wdd nodes that can use the sandbox service")
+	webUIFlag := flag.Bool("web-ui", true, "serve the web UI on the Tailscale IPs; with -web-ui=false, webdiff serves only the sandbox service of -sandbox-api-listen, and needs no Tailscale (for development)")
+	sandboxAPIListenFlag := flag.String("sandbox-api-listen", "", "loopback address (e.g. 127.0.0.1:9419) of a sandbox service with no identity check, for development; empty turns it off")
 	flag.Parse()
 	args := flag.Args()
 
@@ -2604,10 +2608,17 @@ func main() {
 		os.Exit(1)
 	}
 
-	auth, err := newOwnerAuth(context.Background())
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "tailscale identity check failed:", err)
-		os.Exit(1)
+	var auth *ownerAuth
+	switch {
+	case *webUIFlag:
+		auth, err = newOwnerAuth(context.Background())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "tailscale identity check failed:", err)
+			os.Exit(1)
+		}
+	case *sandboxAPIListenFlag == "" || *sandboxAPIPortFlag != "":
+		fmt.Fprintln(os.Stderr, "-web-ui=false needs -sandbox-api-listen, and no -sandbox-api-port")
+		os.Exit(2)
 	}
 
 	statsManager, err = repostats.New(repostats.Config{
@@ -2663,6 +2674,13 @@ func main() {
 	}
 	startSessionWatcher(context.Background())
 
+	if !*webUIFlag {
+		errCh := make(chan error, 1)
+		startSandboxAPI(nil, "", "", *sandboxAPIListenFlag, errCh)
+		fmt.Fprintln(os.Stderr, "serve:", <-errCh)
+		os.Exit(1)
+	}
+
 	apiMux := http.NewServeMux()
 	registerAgentRoutes(apiMux)
 	apiMux.HandleFunc("/api/commits/message", handleCommitMessage)
@@ -2712,10 +2730,11 @@ func main() {
 	// before any security-headers / CSRF / mux dispatch logic. gzip sits
 	// inside the auth gate so unauthenticated requests never reach it.
 	httpSrv := &http.Server{Handler: auth.middleware(gzipMiddleware(srv))}
-	errCh := make(chan error, len(listeners))
+	errCh := make(chan error, len(listeners)+len(auth.ips)+1)
 	for _, ln := range listeners {
 		go func(l net.Listener) { errCh <- httpSrv.Serve(l) }(ln)
 	}
+	startSandboxAPI(auth, *sandboxAPIPortFlag, *hubNodesFlag, *sandboxAPIListenFlag, errCh)
 	if err := <-errCh; err != nil {
 		fmt.Fprintln(os.Stderr, "serve:", err)
 		os.Exit(1)

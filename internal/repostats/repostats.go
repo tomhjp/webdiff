@@ -38,10 +38,16 @@ type Target struct {
 	// time of the .git file of the worktree, because git writes that
 	// file one time, when it adds the worktree. It is zero for a repo
 	// and for a broken worktree.
-	Created    time.Time
-	Broken     bool
-	Error      string
-	Branch     string
+	Created time.Time
+	Broken  bool
+	Error   string
+	Branch  string
+	// HeadSHA is the commit of HEAD.
+	HeadSHA string
+	// WorkTree is the tree of the working tree: the tracked files and
+	// the untracked files that are not ignored. It changes when a file
+	// changes, also when the line counts stay the same.
+	WorkTree   string
 	AllChanges Summary
 	// Commits is the number of first-parent commits on HEAD that are
 	// not on the main branch.
@@ -342,6 +348,10 @@ func (m *Manager) calculate(ctx context.Context, t Target) (Target, error) {
 	if err != nil {
 		return t, err
 	}
+	head, err := output("rev-parse", "HEAD")
+	if err != nil {
+		return t, err
+	}
 	base := "HEAD"
 	remote, _ := DefaultRemote(t.Path)
 	refs := MainRefs(remote)
@@ -380,7 +390,15 @@ func (m *Manager) calculate(ctx context.Context, t Target) (Target, error) {
 	if err != nil {
 		return t, err
 	}
+	// The objects of the tree go into the private object dir of the
+	// index (see gitindex).
+	workTree, err := output("write-tree")
+	if err != nil {
+		return t, err
+	}
 	t.Branch = branch
+	t.HeadSHA = head
+	t.WorkTree = workTree
 	t.AllChanges = all
 	t.Commits = commits
 	t.CommitList = list

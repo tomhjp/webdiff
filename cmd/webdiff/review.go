@@ -323,6 +323,7 @@ func handleReviewAdd(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error(), nil)
 		return
 	}
+	go notifyAgentComments(ref)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo":  ref.url,
 		"url":   "http://" + r.Host + ref.url,
@@ -383,6 +384,7 @@ func handleReviewDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error(), nil)
 		return
 	}
+	go notifyAgentComments(ref)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted": len(cs) - len(keep),
 		"total":   len(keep),
@@ -660,6 +662,7 @@ func handleReviewSave(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error(), nil)
 		return
 	}
+	go notifyAgentComments(ref)
 	saved.Outdated = saved.Head != head
 	writeJSON(w, http.StatusOK, map[string]any{
 		"comment": saved,

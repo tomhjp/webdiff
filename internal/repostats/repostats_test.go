@@ -268,6 +268,58 @@ func TestDirtyIncludesUntrackedFiles(t *testing.T) {
 	}
 }
 
+// An edit that keeps the line counts changes WorkTree, so that a watcher
+// can see it. The real index does not change.
+func TestWorkTreeChangesWithSameCounts(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q", "-b", "main")
+	runGit(t, repo, "config", "user.email", "test@example.com")
+	runGit(t, repo, "config", "user.name", "Test")
+	write := func(text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("one\n")
+	runGit(t, repo, "add", "file.txt")
+	runGit(t, repo, "commit", "-qm", "initial")
+	m, err := New(Config{}, gitindex.New(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	target := Target{
+		Kind: Repo,
+		Name: "repo",
+		Path: repo,
+	}
+	calc := func() Target {
+		t.Helper()
+		got, err := m.calculate(context.Background(), target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	clean := calc()
+	write("two\n")
+	first := calc()
+	write("six\n")
+	second := calc()
+	if first.Uncommitted != second.Uncommitted {
+		t.Fatalf("the counts are different: %+v, %+v", first.Uncommitted, second.Uncommitted)
+	}
+	if clean.WorkTree == "" || clean.WorkTree == first.WorkTree || first.WorkTree == second.WorkTree {
+		t.Errorf("WorkTree %q, %q, %q: want three different trees", clean.WorkTree, first.WorkTree, second.WorkTree)
+	}
+	cmd := exec.Command("git", "status", "--porcelain")
+	cmd.Dir = repo
+	if out, err := cmd.Output(); err != nil || string(out) != " M file.txt\n" {
+		t.Errorf("status %q, %v", out, err)
+	}
+}
+
 // Watch gives a channel that closes when an edit changes the stats, and
 // the next Watch returns the new stats. No Current call is necessary.
 func TestManagerWatch(t *testing.T) {
