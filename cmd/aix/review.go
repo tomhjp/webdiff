@@ -14,9 +14,9 @@ import (
 	"strings"
 )
 
-// reviewComment is a review comment of a checkout, from
-// /api/review/list on the sandbox. It comes from the sandbox, so aix
-// shows all of it before the post.
+// reviewComment is a review comment of a checkout, from ListComments of
+// wdd, or from /api/review/list on the sandbox. Its text can come from
+// the sandbox, so aix shows all of it before the post.
 type reviewComment struct {
 	ID string `json:"id"`
 	// File is "" for an overall comment. OldLine and NewLine are "",
@@ -79,9 +79,16 @@ func cmdReview(cfg *config, args []string) error {
 	}
 	var list struct {
 		Head     string          `json:"head"`
+		HeadSHA  string          `json:"headSha"`
 		Comments []reviewComment `json:"comments"`
 	}
-	if err := sandboxAPI(cfg, "/api/review/list", url.Values{"path": {dir}}, nil, &list); err != nil {
+	if cfg.hub != "" {
+		// wdd has the drafts of the user and the comments of agents.
+		if err := hubAPI(cfg, "ListComments", map[string]any{"path": dir}, &list); err != nil {
+			return err
+		}
+		list.Head = list.HeadSHA
+	} else if err := sandboxAPI(cfg, "/api/review/list", url.Values{"path": {dir}}, nil, &list); err != nil {
 		return err
 	}
 	if !shaRE.MatchString(list.Head) {
@@ -173,7 +180,12 @@ func cmdReview(cfg *config, args []string) error {
 		ids[i] = c.ID
 	}
 	var del struct{}
-	if err := sandboxAPI(cfg, "/api/review/delete", nil, map[string]any{"path": dir, "ids": ids}, &del); err != nil {
+	if cfg.hub != "" {
+		err = hubAPI(cfg, "DeleteComments", map[string]any{"path": dir, "ids": ids}, &del)
+	} else {
+		err = sandboxAPI(cfg, "/api/review/delete", nil, map[string]any{"path": dir, "ids": ids}, &del)
+	}
+	if err != nil {
 		text += "\nThe posted comments are still on the diff page: " + err.Error()
 	}
 	return done(map[string]any{

@@ -63,6 +63,7 @@ The config file is ~/.config/aix/config:
   host <ssh host of the sandbox>     (optional: else aix finds your LLM sandbox VM)
   web <http://host[:port]>           (optional: the web UI of the sandbox)
   browser <path>                     (optional: a Chromium-based browser for aix browse)
+  hub <https://host[:port]>          (optional: wdd; aix review then reads the comments there)
   repo <owner/name or owner/*>       (one line for each GitHub repo that aix can use)
 `
 
@@ -132,6 +133,10 @@ type config struct {
 	web string
 	// browser is the path of a Chromium-based browser, or "".
 	browser string
+	// hub is the base URL of wdd, the trusted server of the split
+	// (docs/split/README.md), or "". With a hub, aix review reads the
+	// review comments from wdd, which has the drafts of the user.
+	hub string
 	// repos are the GitHub repos that aix can use, as "owner/name" or
 	// "owner/*", in lower case.
 	repos []string
@@ -188,6 +193,13 @@ func parseConfig(s string) (*config, error) {
 				return nil, fmt.Errorf("bad web %q: use http://host or http://host:port", v)
 			}
 			cfg.web = "http://" + u.Host
+		case "hub":
+			u, err := url.Parse(v)
+			if err != nil || cfg.hub != "" || (u.Scheme != "https" && u.Scheme != "http") || !webHostRE.MatchString(u.Host) ||
+				u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+				return nil, fmt.Errorf("bad hub %q: use https://host or https://host:port", v)
+			}
+			cfg.hub = u.Scheme + "://" + u.Host
 		case "browser":
 			if cfg.browser != "" || !filepath.IsAbs(v) {
 				return nil, fmt.Errorf("bad browser %q: use an absolute path", v)
@@ -519,6 +531,44 @@ func sandboxAPI(cfg *config, path string, q url.Values, body, out any) error {
 		}
 		json.Unmarshal(data, &e)
 		return fmt.Errorf("%s %s: %s %s", base, path, resp.Status, e.Error)
+	}
+	return json.Unmarshal(data, out)
+}
+
+// hubAPI calls a method of the hub service of wdd with the Connect
+// protocol in JSON: a POST of the request, and the response in the body.
+// It decodes the response into out.
+func hubAPI(cfg *config, method string, body, out any) error {
+	if cfg.hub == "" {
+		return errors.New("no hub in the config")
+	}
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	u := cfg.hub + "/webdiff.hub.v1alpha1.HubService/" + method
+	req, err := http.NewRequest(http.MethodPost, u, strings.NewReader(string(b)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connect-Protocol-Version", "1")
+	resp, err := sandboxHTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		var e struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		json.Unmarshal(data, &e)
+		return fmt.Errorf("%s: %s %s: %s", u, resp.Status, e.Code, clean(e.Message))
 	}
 	return json.Unmarshal(data, out)
 }

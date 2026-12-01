@@ -49,6 +49,11 @@ host slop
 # http://<the name of the sandbox VM>/.
 web http://100.91.196.156
 
+# Optional. wdd, the trusted server of the split (docs/split/README.md).
+# With a hub, aix review reads and deletes the review comments there, where
+# the drafts of the user are.
+hub https://wdd.example.ts.net
+
 # Optional. A Chromium-based browser for aix browse. With no browser, aix finds
 # Chrome, Chromium, Brave, or Edge.
 browser /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
