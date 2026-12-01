@@ -1,0 +1,56 @@
+# XcodeGen project of the macOS and iOS apps (docs/split/README.md, E3).
+# Make Webdiff.xcodeproj with `xcodegen generate`; it is not in git.
+name: Webdiff
+options:
+  bundleIdPrefix: net.ts.webdiff
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+packages:
+  WebdiffKit:
+    path: WebdiffKit
+targets:
+  WebdiffiOS:
+    type: application
+    platform: iOS
+    sources:
+      - apps/Shared
+    dependencies:
+      - package: WebdiffKit
+        product: WebdiffKit
+    info:
+      path: apps/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: webdiff
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Only for development with wdd -dev-listen on loopback. The
+        # real wdd is HTTPS (tailscale cert).
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.ts.webdiff
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: "NO"
+  WebdiffMac:
+    type: application
+    platform: macOS
+    sources:
+      - apps/Shared
+    dependencies:
+      - package: WebdiffKit
+        product: WebdiffKit
+    info:
+      path: apps/macOS/Info.plist
+      properties:
+        CFBundleDisplayName: webdiff
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.ts.webdiff.mac
+        CODE_SIGN_IDENTITY: "-"

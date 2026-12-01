@@ -1,8 +1,8 @@
 // swift-tools-version:6.0
 
-// WebdiffKit is the shared code of the macOS and iOS clients. For now it
-// has only the generated proto code (WebdiffProto). See
-// docs/split/README.md.
+// WebdiffKit is the shared code of the macOS and iOS clients: the
+// generated proto code (WebdiffProto), and the client, models, and views
+// (WebdiffKit). See docs/split/README.md.
 
 import PackageDescription
 
@@ -11,6 +11,9 @@ let package = Package(
     platforms: [
         .macOS(.v15),
         .iOS(.v18),
+    ],
+    products: [
+        .library(name: "WebdiffKit", targets: ["WebdiffKit"]),
     ],
     dependencies: [
         .package(url: "https://github.com/connectrpc/connect-swift", from: "1.2.3"),
@@ -24,6 +27,14 @@ let package = Package(
                 .product(name: "Connect", package: "connect-swift"),
                 .product(name: "SwiftProtobuf", package: "swift-protobuf"),
             ]
+        ),
+        .target(
+            name: "WebdiffKit",
+            dependencies: ["WebdiffProto"]
+        ),
+        .testTarget(
+            name: "WebdiffKitTests",
+            dependencies: ["WebdiffKit"]
         ),
     ]
 )

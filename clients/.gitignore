@@ -1,0 +1,7 @@
+.build/
+.swiftpm/
+*.xcodeproj/
+DerivedData/
+# XcodeGen writes these from project.yml.
+apps/iOS/Info.plist
+apps/macOS/Info.plist
