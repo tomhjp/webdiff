@@ -3,11 +3,13 @@ module github.com/tomhjp/webdiff
 go 1.26.2
 
 require (
+	connectrpc.com/connect v1.19.1
 	github.com/alecthomas/chroma/v2 v2.24.1
 	github.com/bradfitz/gxbm v0.0.0-20261120024742-ca00958c0eb4
 	github.com/buildkite/terminal-to-html/v3 v3.17.3
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/yuin/goldmark v1.8.5
+	google.golang.org/protobuf v1.36.11
 )
 
 require (
@@ -20,7 +22,6 @@ require (
 	go4.org v0.0.0-20180809161055-417644f6feb5 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	google.golang.org/protobuf v1.36.11 // indirect
 )
 
 require (

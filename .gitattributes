@@ -1,0 +1,4 @@
+# Code that proto/generate.sh makes. Do not edit it. GitHub collapses
+# these files in diffs and does not count them in the language stats.
+/gen/** linguist-generated=true
+/clients/WebdiffKit/Sources/WebdiffProto/** linguist-generated=true
