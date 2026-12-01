@@ -11,6 +11,13 @@ laptop, and asks before each action. `aix browse` shows the web UI in a browser
 that can reach only the sandbox. The server listens only on Tailscale, with
 the identity of the node and an owner check. The sandbox never gets secrets.
 
+# Code layout
+
+The table in `README.md` shows where each component is. The `webdiff`
+binary (the web UI and the sandbox service) is `cmd/webdiff`, and
+`cmd/webdiff/README.md` tells which of its files are which part. The
+trusted server of the split is `wdd` (`cmd/wdd`, `internal/wdd`).
+
 # Repo layout on disk
 
 `rootDir` is the code directory webdiff serves (`~/ai` on the deployed host).

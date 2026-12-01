@@ -7,3 +7,26 @@ A mobile-friendly web UI served over Tailscale for reviewing git diffs directly 
 * Terminal page showing a stream of the claude session for a particular repo, with some minimal controls for interactivity
 
 Experimental, mostly LLM-written, and highly personal to my workflow for now.
+
+webdiff is in a change to a new design ([docs/split](docs/split/README.md)):
+the sandbox gives only facts, `wdd` on a trusted workstation renders them, and
+native macOS and iOS apps show them. The web UI stays until the apps have its
+features.
+
+## Layout
+
+| Path | What | Design |
+|---|---|---|
+| `cmd/webdiff/` | `webdiff`, on the sandbox: the web UI and the sandbox service (see its [README](cmd/webdiff/README.md)) | both |
+| `cmd/wdd/`, `internal/wdd/` | `wdd`, the trusted server, on a workstation: the hub service for the apps and `aix` | new |
+| `clients/` | The SwiftUI apps for macOS and iOS (`WebdiffKit`; `Sources/WebdiffProto` is generated) | new |
+| `cmd/aix/`, `vscode/` | `aix`, the CLI on the laptop for GitHub and editors, and its VS Code extension ([docs/aix.md](docs/aix.md)) | both |
+| `proto/` | The protos of the sandbox and hub services, the buf config, and `generate.sh` | new |
+| `gen/` | Go code from `proto/generate.sh`; do not edit | new |
+| `internal/repostats/`, `internal/gitindex/` | Checkout stats and private git indexes, for `webdiff` | both |
+| `internal/tsauth/` | The allowlist of Tailscale nodes for the sandbox service and `wdd` | new |
+| `internal/loopback/` | The checks of the development listeners on loopback | new |
+| `third_party/` | A patched copy of terminal-to-html | both |
+| `deploy/` | Install and redeploy `webdiff` on the sandbox | both |
+| `skills/` | The agent skill for review comments | both |
+| `docs/` | The docs ([index](docs/README.md)) | both |
