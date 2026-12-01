@@ -2538,6 +2538,7 @@ func main() {
 	sandboxAPIPortFlag := flag.String("sandbox-api-port", "", "port of the sandbox service for wdd (docs/split/README.md) on the Tailscale IPs of the node; needs -hub-nodes; empty turns it off")
 	hubNodesFlag := flag.String("hub-nodes", "", "comma-separated stable node IDs of the wdd nodes that can use the sandbox service")
 	webUIFlag := flag.Bool("web-ui", true, "serve the web UI on the Tailscale IPs; with -web-ui=false, webdiff serves only the sandbox service of -sandbox-api-listen, and needs no Tailscale (for development)")
+	agentSocketFlag := flag.String("agent-socket", "", "Unix socket of the agent API (review comments, worktree create, history text) for the agents on the sandbox; empty is <cache dir>/webdiff/agent.sock, and \"off\" turns it off")
 	sandboxAPIListenFlag := flag.String("sandbox-api-listen", "", "loopback address (e.g. 127.0.0.1:9419) of a sandbox service with no identity check, for development; empty turns it off")
 	flag.Parse()
 	args := flag.Args()
@@ -2674,8 +2675,15 @@ func main() {
 	}
 	startSessionWatcher(context.Background())
 
+	agentSocket := *agentSocketFlag
+	if agentSocket == "" {
+		agentSocket = filepath.Join(cacheRoot, "agent.sock")
+	}
 	if !*webUIFlag {
-		errCh := make(chan error, 1)
+		errCh := make(chan error, 2)
+		if agentSocket != "off" {
+			startAgentSocket(agentSocket, errCh)
+		}
 		startSandboxAPI(nil, "", "", *sandboxAPIListenFlag, errCh)
 		fmt.Fprintln(os.Stderr, "serve:", <-errCh)
 		os.Exit(1)
@@ -2730,11 +2738,14 @@ func main() {
 	// before any security-headers / CSRF / mux dispatch logic. gzip sits
 	// inside the auth gate so unauthenticated requests never reach it.
 	httpSrv := &http.Server{Handler: auth.middleware(gzipMiddleware(srv))}
-	errCh := make(chan error, len(listeners)+len(auth.ips)+1)
+	errCh := make(chan error, len(listeners)+len(auth.ips)+2)
 	for _, ln := range listeners {
 		go func(l net.Listener) { errCh <- httpSrv.Serve(l) }(ln)
 	}
 	startSandboxAPI(auth, *sandboxAPIPortFlag, *hubNodesFlag, *sandboxAPIListenFlag, errCh)
+	if agentSocket != "off" {
+		startAgentSocket(agentSocket, errCh)
+	}
 	if err := <-errCh; err != nil {
 		fmt.Fprintln(os.Stderr, "serve:", err)
 		os.Exit(1)
