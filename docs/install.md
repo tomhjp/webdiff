@@ -1,7 +1,7 @@
 # Install
 
 ```
-go install github.com/tomhjp/webdiff@latest
+go install github.com/tomhjp/webdiff/cmd/webdiff@latest
 ```
 
 Then run from a directory containing your git repos:

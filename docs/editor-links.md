@@ -31,6 +31,6 @@ open such a link with no click. Because webdiff never uses these links, a
 prompt from the browser to open Zed or VS Code from a sandbox page is a sign of
 a problem: do not allow it.
 
-The three marks are traced from the apps' own icons into `assets/icons.svg` as a
+The three marks are traced from the apps' own icons into `cmd/webdiff/assets/icons.svg` as a
 `<symbol>` sprite, inlined once per page and referenced with `<use>`. They're a
 few KB of path data each, which is too much to repeat on every home page row.

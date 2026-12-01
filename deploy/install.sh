@@ -15,7 +15,7 @@ code_dir="$(cd "${1:-$repo_root/..}" && pwd)"
 export PATH=/usr/local/go/bin:$PATH
 
 echo "==> Building webdiff"
-( cd "$repo_root" && go build -o webdiff . )
+( cd "$repo_root" && go build -o webdiff ./cmd/webdiff )
 
 # Port 80 is privileged; grant the binary the capability to bind it rather
 # than running the whole service as root. setcap needs sudo but the service
