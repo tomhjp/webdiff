@@ -474,6 +474,13 @@ func (m *Manager) runWatcher() {
 }
 
 func (m *Manager) handleEvent(ev fsnotify.Event) {
+	// On macOS, kqueue reports a change of the attributes as Chmod, and
+	// git reading the files of a checkout changes them. Then each refresh
+	// would cause the next one. A real change of a file mode is rare;
+	// the periodic full refresh finds it.
+	if ev.Op == fsnotify.Chmod {
+		return
+	}
 	dir := filepath.Dir(ev.Name)
 	m.mu.Lock()
 	owners := m.watched[dir]
