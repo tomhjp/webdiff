@@ -2591,8 +2591,9 @@ func main() {
 	attachmentsRoot = filepath.Join(cacheRoot, "attachments")
 	historyRoot = filepath.Join(cacheRoot, "history")
 	reviewRoot = filepath.Join(cacheRoot, "review")
+	exportRoot = filepath.Join(cacheRoot, "export")
 	worktreesRoot = filepath.Join(rootDir, "wt")
-	for _, d := range []string{cacheRoot, repoCacheRoot, attachmentsRoot, historyRoot, reviewRoot, worktreesRoot} {
+	for _, d := range []string{cacheRoot, repoCacheRoot, attachmentsRoot, historyRoot, reviewRoot, exportRoot, worktreesRoot} {
 		if err := os.MkdirAll(d, 0700); err != nil {
 			fmt.Fprintln(os.Stderr, "cannot create cache dir:", err)
 			os.Exit(1)
