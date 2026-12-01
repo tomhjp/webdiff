@@ -1,0 +1,9 @@
+# Go code for webdiff (the sandbox service) and wdd. proto/generate.sh runs it.
+version: v2
+plugins:
+  - local: protoc-gen-go
+    out: gen
+    opt: paths=source_relative
+  - local: protoc-gen-connect-go
+    out: gen
+    opt: paths=source_relative

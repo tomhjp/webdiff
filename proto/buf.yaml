@@ -1,0 +1,11 @@
+# The buf module of the protos. proto/generate.sh runs buf with it. Run
+# proto/generate.sh after a change.
+version: v2
+modules:
+  - path: .
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - FILE

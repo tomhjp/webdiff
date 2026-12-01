@@ -1,0 +1,631 @@
+// The sandbox service. webdiff serves it on the sandbox, and only wdd
+// calls it. See docs/split/README.md.
+//
+// The sandbox is not trusted. Every field of every response can come from
+// an attacker. wdd must check sizes and values, and must not connect to
+// a host or URL that a response names.
+//
+// The service gives facts and does actions that change only the sandbox.
+// It does not render anything.
+//
+// Git objects do not go through this service. webdiff serves
+// `git upload-pack` (smart HTTP, protocol v2) at /git/<export_repo>.git on
+// the same listener. SnapshotResponse names the export repo and the refs.
+syntax = "proto3";
+
+package webdiff.sandbox.v1alpha1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/tomhjp/webdiff/gen/webdiff/sandbox/v1alpha1;sandboxv1alpha1";
+
+service SandboxService {
+  // GetInfo returns the configuration of the sandbox.
+  rpc GetInfo(GetInfoRequest) returns (GetInfoResponse);
+
+  // ListCheckouts returns the repos and managed worktrees, with the
+  // stats of repostats.
+  rpc ListCheckouts(ListCheckoutsRequest) returns (ListCheckoutsResponse);
+
+  // Watch sends the events of the sandbox until wdd closes the
+  // stream. The first message is always a Hello. After a reconnect,
+  // wdd must get all state again, because events can be lost.
+  rpc Watch(WatchRequest) returns (stream WatchResponse);
+
+  // Snapshot records the working tree of a checkout as a commit, and
+  // points the refs of the checkout in its export repo at the head, the
+  // main branch, and the snapshot.
+  rpc Snapshot(SnapshotRequest) returns (SnapshotResponse);
+
+  // ReadPath reads a directory or a file in a checkout from the disk.
+  // It is for paths that a snapshot does not have, for example ignored
+  // files. It refuses a path that goes out of the checkout.
+  rpc ReadPath(ReadPathRequest) returns (ReadPathResponse);
+
+  // ListSessions returns the live terminal panes: Rex blocks and tmux
+  // panes.
+  rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
+
+  // StartSession finds or starts an agent session of a checkout.
+  rpc StartSession(StartSessionRequest) returns (StartSessionResponse);
+
+  // StreamPane sends the scrollback of a pane as raw lines: a reset,
+  // then deltas. It sends at most one message each 750 ms.
+  rpc StreamPane(StreamPaneRequest) returns (stream StreamPaneResponse);
+
+  // SendKey presses one key in a pane.
+  rpc SendKey(SendKeyRequest) returns (SendKeyResponse);
+
+  // SendText pastes text in a pane as one bracketed paste, then presses
+  // Enter.
+  rpc SendText(SendTextRequest) returns (SendTextResponse);
+
+  // SendToCheckout pastes text in session n of a checkout, and starts
+  // the session first if it does not run. Review comments use it.
+  rpc SendToCheckout(SendToCheckoutRequest) returns (SendToCheckoutResponse);
+
+  // ResizePane sets the terminal size of a pane. Only webdiff sessions.
+  rpc ResizePane(ResizePaneRequest) returns (ResizePaneResponse);
+
+  // AttachFile writes a file for a session, and returns its path, which
+  // the user then pastes. Only webdiff sessions.
+  rpc AttachFile(AttachFileRequest) returns (AttachFileResponse);
+
+  // ArchivePane records the scrollback of a session in the history now.
+  // Only webdiff sessions.
+  rpc ArchivePane(ArchivePaneRequest) returns (ArchivePaneResponse);
+
+  // StopPane archives and stops a webdiff session.
+  rpc StopPane(StopPaneRequest) returns (StopPaneResponse);
+
+  // ListHistory returns the archived sessions, the newest first.
+  rpc ListHistory(ListHistoryRequest) returns (ListHistoryResponse);
+
+  // GetHistory returns one archived session with its scrollback.
+  rpc GetHistory(GetHistoryRequest) returns (GetHistoryResponse);
+
+  // SetHistoryLive sets or clears the live flag of an archive. An archive
+  // with the flag and no running session is a stopped session.
+  rpc SetHistoryLive(SetHistoryLiveRequest) returns (SetHistoryLiveResponse);
+
+  // CreateWorktree creates a managed worktree. It is idempotent.
+  rpc CreateWorktree(CreateWorktreeRequest) returns (CreateWorktreeResponse);
+
+  // RemoveWorktree archives and stops the sessions of a managed worktree,
+  // then removes it.
+  rpc RemoveWorktree(RemoveWorktreeRequest) returns (RemoveWorktreeResponse);
+
+  // RenameWorktree renames the branch and the directory of a managed
+  // worktree, and its sessions.
+  rpc RenameWorktree(RenameWorktreeRequest) returns (RenameWorktreeResponse);
+
+  // RewordCommit changes the message of a commit of the branch, and
+  // makes the commits after it again.
+  rpc RewordCommit(RewordCommitRequest) returns (RewordCommitResponse);
+
+  // CommitWorkingTree commits the changes of the working tree that the
+  // snapshot has: all of them except the files that are too large for a
+  // snapshot, which the diff did not show.
+  rpc CommitWorkingTree(CommitWorkingTreeRequest) returns (CommitWorkingTreeResponse);
+
+  // ListAgentComments returns the review comments that agents added. A
+  // comment with no author can be a draft of the user from before the
+  // split: wdd moves these to its own store one time, then deletes them
+  // here (D14). After that, wdd shows such a comment as an agent comment.
+  rpc ListAgentComments(ListAgentCommentsRequest) returns (ListAgentCommentsResponse);
+
+  // DeleteAgentComments deletes review comments of agents.
+  rpc DeleteAgentComments(DeleteAgentCommentsRequest) returns (DeleteAgentCommentsResponse);
+}
+
+// CheckoutKind is the kind of a checkout.
+enum CheckoutKind {
+  CHECKOUT_KIND_UNSPECIFIED = 0;
+  // A repo in the root directory.
+  CHECKOUT_KIND_REPO = 1;
+  // A managed worktree in <root>/wt/<repo>/<leaf>.
+  CHECKOUT_KIND_WORKTREE = 2;
+}
+
+// CheckoutRef identifies a checkout.
+message CheckoutRef {
+  CheckoutKind kind = 1;
+  // name is the slug: the directory name of a repo, or <repo>-<leaf> for
+  // a worktree.
+  string name = 2;
+}
+
+// Summary counts the changed files and lines.
+message Summary {
+  int32 files = 1;
+  int32 insertions = 2;
+  int32 deletions = 3;
+}
+
+message GetInfoRequest {}
+
+message GetInfoResponse {
+  // root_dir is the absolute path of the root directory.
+  string root_dir = 1;
+  // home_dir is the home directory of the sandbox user, to show paths
+  // with "~".
+  string home_dir = 2;
+  // branch_prefix is the default prefix of new branches.
+  string branch_prefix = 3;
+  // on_main_repos are the repos that are developed on main.
+  repeated string on_main_repos = 4;
+  // default_agent is the agent of the -agent flag.
+  string default_agent = 5;
+  // agents are the agents that StartSession accepts.
+  repeated string agents = 6;
+  // max_sessions is the largest session number of a checkout.
+  int32 max_sessions = 7;
+}
+
+message ListCheckoutsRequest {}
+
+message ListCheckoutsResponse {
+  repeated Checkout checkouts = 1;
+}
+
+// Checkout is one repo or managed worktree, with the stats of repostats.
+message Checkout {
+  CheckoutRef ref = 1;
+  // path is the absolute path.
+  string path = 2;
+  // parent_repo is the name of the repo of a worktree.
+  string parent_repo = 3;
+  google.protobuf.Timestamp created = 4;
+  // broken is true when git cannot read the checkout.
+  bool broken = 5;
+  // error is the error of the last stats query, or "".
+  string error = 6;
+  string branch = 7;
+  string head_sha = 8;
+  // all_changes is the diff from the merge base to the working tree.
+  Summary all_changes = 9;
+  // commit_count is the number of commits after the merge base.
+  int32 commit_count = 10;
+  // commits are the last commits after the merge base, the oldest first.
+  // There can be fewer than commit_count.
+  repeated Commit commits = 11;
+  // uncommitted is the diff from HEAD to the working tree.
+  Summary uncommitted = 12;
+  // default_remote is the remote that webdiff fetches main from.
+  string default_remote = 13;
+  // remotes are the remotes and their fetch URLs. wdd finds the
+  // GitHub repo from them, and must check it.
+  repeated Remote remotes = 14;
+  // main_branch is "main" or "master".
+  string main_branch = 15;
+  // export_repo is the name of the export repo of the checkout, for
+  // /git/<export_repo>.git. Worktrees share the export repo of their
+  // parent repo.
+  string export_repo = 16;
+}
+
+message Commit {
+  string sha = 1;
+  string subject = 2;
+  Summary summary = 3;
+}
+
+message Remote {
+  string name = 1;
+  string fetch_url = 2;
+}
+
+message WatchRequest {}
+
+message WatchResponse {
+  oneof event {
+    Hello hello = 1;
+    CheckoutChanged checkout_changed = 2;
+    CheckoutsChanged checkouts_changed = 3;
+    SessionsChanged sessions_changed = 4;
+    TurnEnded turn_ended = 5;
+    AgentCommentsChanged agent_comments_changed = 6;
+    HistoryChanged history_changed = 7;
+  }
+}
+
+// Hello is the first message of a Watch stream.
+message Hello {}
+
+// CheckoutChanged tells that the files, the branch, or the commits of a
+// checkout changed.
+message CheckoutChanged {
+  CheckoutRef ref = 1;
+}
+
+// CheckoutsChanged tells that checkouts were added or removed.
+message CheckoutsChanged {}
+
+// SessionsChanged tells that a session started, stopped, or started or
+// stopped spinning.
+message SessionsChanged {}
+
+// TurnEnded tells that the agent of a webdiff session stopped working.
+message TurnEnded {
+  CheckoutRef ref = 1;
+  string session = 2;
+  google.protobuf.Timestamp time = 3;
+}
+
+message AgentCommentsChanged {
+  CheckoutRef ref = 1;
+}
+
+message HistoryChanged {}
+
+message SnapshotRequest {
+  CheckoutRef ref = 1;
+}
+
+message SnapshotResponse {
+  // export_repo is the name of the export repo, for
+  // /git/<export_repo>.git.
+  string export_repo = 1;
+  // ref_prefix is the prefix of the refs of the checkout in the export
+  // repo, for example "refs/checkouts/worktrees/corp-fix-x/". The refs are
+  // <prefix>head, <prefix>main, and <prefix>snapshot.
+  string ref_prefix = 2;
+  string head_sha = 3;
+  // main_ref is the main ref that the merge base uses, for example
+  // "refs/remotes/origin/main". main_sha is "" if there is none.
+  string main_ref = 4;
+  string main_sha = 5;
+  // snapshot_sha is a commit with parent head_sha and the tree of the
+  // working tree. Its tree is the tree of HEAD if nothing changed.
+  string snapshot_sha = 6;
+  // omitted are the files that are too large for the snapshot. The
+  // snapshot does not have them.
+  repeated OmittedFile omitted = 7;
+}
+
+message OmittedFile {
+  string path = 1;
+  int64 size = 2;
+}
+
+message ReadPathRequest {
+  CheckoutRef ref = 1;
+  // path is relative to the top of the checkout. "" is the top.
+  string path = 2;
+  // max_bytes is the largest file content to return.
+  int64 max_bytes = 3;
+}
+
+message ReadPathResponse {
+  oneof result {
+    Directory directory = 1;
+    File file = 2;
+  }
+}
+
+message Directory {
+  repeated DirEntry entries = 1;
+}
+
+message DirEntry {
+  string name = 1;
+  bool is_dir = 2;
+  int64 size = 3;
+}
+
+message File {
+  int64 size = 1;
+  // content is the first max_bytes bytes.
+  bytes content = 2;
+  bool truncated = 3;
+}
+
+message ListSessionsRequest {}
+
+message ListSessionsResponse {
+  repeated Pane panes = 1;
+}
+
+// Pane is one live Rex block or tmux pane.
+message Pane {
+  // id is a tmux pane id ("%23") or a Rex id ("<session>/<block>").
+  string id = 1;
+  // session is the session name, for example "corp-fix-x-wd2".
+  string session = 2;
+  // index is "window.pane" for tmux, or the block index for Rex.
+  string index = 3;
+  // command is the running command, for example "pi".
+  string command = 4;
+  string title = 5;
+  google.protobuf.Timestamp last_used = 6;
+  bool spinning = 7;
+  // managed is true for a webdiff session (a name that ends in "-wd" or
+  // "-wd<n>").
+  bool managed = 8;
+  // ref is the checkout of a managed session, if it still exists.
+  CheckoutRef ref = 9;
+  // n is the session number of a managed session.
+  int32 n = 10;
+  // agent is the agent that runs in the pane, or "" if not known.
+  string agent = 11;
+}
+
+message StartSessionRequest {
+  CheckoutRef ref = 1;
+  // n is the session number. 0 is session 1.
+  int32 n = 2;
+  // new_session starts the session with the lowest number that does not
+  // run, and ignores n.
+  bool new_session = 3;
+  // agent is one of GetInfoResponse.agents, or "" for the default.
+  string agent = 4;
+  // resume_history_id continues the Pi session of an archive. It sets
+  // the agent to pi and n to the number of the archived session.
+  string resume_history_id = 5;
+}
+
+message StartSessionResponse {
+  string pane_id = 1;
+  string session = 2;
+  int32 n = 3;
+  string agent = 4;
+  // started is false if the session was running.
+  bool started = 5;
+}
+
+message StreamPaneRequest {
+  string pane_id = 1;
+}
+
+// StreamPaneResponse changes the lines that wdd has to the lines of
+// the pane: new = old[drop : drop+keep] + append. Each line is raw
+// terminal output with SGR escapes, without the newline.
+message StreamPaneResponse {
+  // reset tells wdd to drop all its lines first.
+  bool reset = 1;
+  int32 drop = 2;
+  int32 keep = 3;
+  repeated bytes append = 4;
+}
+
+// Key is a key that SendKey accepts.
+enum Key {
+  KEY_UNSPECIFIED = 0;
+  KEY_LEFT = 1;
+  KEY_UP = 2;
+  KEY_DOWN = 3;
+  KEY_RIGHT = 4;
+  KEY_ESCAPE = 5;
+  KEY_ENTER = 6;
+  // KEY_CTRL_T collapses or expands the thinking blocks of Pi.
+  KEY_CTRL_T = 7;
+}
+
+message SendKeyRequest {
+  string pane_id = 1;
+  Key key = 2;
+}
+
+message SendKeyResponse {}
+
+message SendTextRequest {
+  string pane_id = 1;
+  string text = 2;
+}
+
+message SendTextResponse {}
+
+message SendToCheckoutRequest {
+  CheckoutRef ref = 1;
+  // n is the session number. 0 is session 1.
+  int32 n = 2;
+  string text = 3;
+}
+
+message SendToCheckoutResponse {
+  string pane_id = 1;
+  bool started = 2;
+}
+
+message ResizePaneRequest {
+  string pane_id = 1;
+  int32 columns = 2;
+  int32 rows = 3;
+  int32 cell_width_px = 4;
+  int32 cell_height_px = 5;
+}
+
+message ResizePaneResponse {
+  // resized is false for a tmux pane, which webdiff does not resize.
+  bool resized = 1;
+  int32 columns = 2;
+  int32 rows = 3;
+}
+
+message AttachFileRequest {
+  string pane_id = 1;
+  string name = 2;
+  bytes content = 3;
+}
+
+message AttachFileResponse {
+  // path is the absolute path of the file on the sandbox.
+  string path = 1;
+  string name = 2;
+  int64 size = 3;
+}
+
+message ArchivePaneRequest {
+  string pane_id = 1;
+}
+
+message ArchivePaneResponse {
+  // history_id is "" if there was nothing to archive.
+  string history_id = 1;
+  // text_path is the path of the plain-text scrollback on the sandbox,
+  // for an agent to read.
+  string text_path = 2;
+}
+
+message StopPaneRequest {
+  string pane_id = 1;
+  // restart keeps the terminal size for the next session of the same
+  // name.
+  bool restart = 2;
+}
+
+message StopPaneResponse {
+  string history_id = 1;
+  string text_path = 2;
+}
+
+message ListHistoryRequest {
+  // ref selects the archives of one checkout. Not set selects all.
+  CheckoutRef ref = 1;
+  // stopped_only selects the archives with the live flag whose session
+  // does not run: the stopped sessions.
+  bool stopped_only = 2;
+}
+
+message ListHistoryResponse {
+  repeated HistoryEntry entries = 1;
+}
+
+message HistoryEntry {
+  string id = 1;
+  string session = 2;
+  // ref is the checkout of the session when it was archived.
+  CheckoutRef ref = 3;
+  string branch = 4;
+  google.protobuf.Timestamp started = 5;
+  google.protobuf.Timestamp updated = 6;
+  bool live = 7;
+  // running is true if a session with this name runs now.
+  bool running = 8;
+  // has_pi_session is true if StartSession can resume the Pi session.
+  bool has_pi_session = 9;
+  // text_path is the path of the plain-text scrollback on the sandbox.
+  string text_path = 10;
+}
+
+message GetHistoryRequest {
+  string id = 1;
+  // max_bytes is the largest scrollback to return. The end is kept.
+  int64 max_bytes = 2;
+}
+
+message GetHistoryResponse {
+  HistoryEntry entry = 1;
+  // ansi is the scrollback with escapes.
+  bytes ansi = 2;
+  bool truncated = 3;
+}
+
+message SetHistoryLiveRequest {
+  string id = 1;
+  bool live = 2;
+}
+
+message SetHistoryLiveResponse {}
+
+message CreateWorktreeRequest {
+  // from is a repo or a worktree. A worktree of a worktree is a
+  // worktree of its parent repo.
+  CheckoutRef from = 1;
+  // branch is the branch name. "" with pr set is "review/pr-<pr>".
+  string branch = 2;
+  // from_main starts a new branch at the main branch of the remote, not
+  // at HEAD of from.
+  bool from_main = 3;
+  // pr starts the branch at the head of a GitHub pull request, from the
+  // default remote.
+  int32 pr = 4;
+}
+
+message CreateWorktreeResponse {
+  CheckoutRef ref = 1;
+  string path = 2;
+  // created is false if the worktree was there.
+  bool created = 3;
+}
+
+message RemoveWorktreeRequest {
+  CheckoutRef ref = 1;
+}
+
+message RemoveWorktreeResponse {}
+
+message RenameWorktreeRequest {
+  CheckoutRef ref = 1;
+  string branch = 2;
+}
+
+message RenameWorktreeResponse {
+  CheckoutRef ref = 1;
+  string path = 2;
+  string old_branch = 3;
+}
+
+message RewordCommitRequest {
+  CheckoutRef ref = 1;
+  string sha = 2;
+  string message = 3;
+  // expected_head must be HEAD, or the call fails with
+  // FAILED_PRECONDITION.
+  string expected_head = 4;
+}
+
+message RewordCommitResponse {
+  // rewritten maps each old SHA to its new SHA.
+  map<string, string> rewritten = 1;
+}
+
+message CommitWorkingTreeRequest {
+  CheckoutRef ref = 1;
+  string message = 2;
+  // expected_snapshot is the snapshot that the user saw. The call fails
+  // with FAILED_PRECONDITION if the tree of the working tree is not the
+  // tree of that snapshot.
+  string expected_snapshot = 3;
+}
+
+message CommitWorkingTreeResponse {
+  string sha = 1;
+}
+
+message ListAgentCommentsRequest {
+  CheckoutRef ref = 1;
+}
+
+message ListAgentCommentsResponse {
+  // head_sha is HEAD now. A comment with another head is outdated.
+  string head_sha = 1;
+  repeated AgentComment comments = 2;
+}
+
+// AgentComment is a review comment that an agent added. The author is
+// what the agent told, so it is only information.
+message AgentComment {
+  string id = 1;
+  // file is "" for an overall comment.
+  string file = 2;
+  // old_line and new_line are "n" or "a-b", or "" for a file comment.
+  string old_line = 3;
+  string new_line = 4;
+  string text = 5;
+  string author = 6;
+  // head_sha is HEAD when the agent added the comment.
+  string head_sha = 7;
+  google.protobuf.Timestamp created = 8;
+}
+
+message DeleteAgentCommentsRequest {
+  CheckoutRef ref = 1;
+  repeated string ids = 2;
+  // all deletes all the agent comments of the checkout.
+  bool all = 3;
+}
+
+message DeleteAgentCommentsResponse {
+  int32 deleted = 1;
+}

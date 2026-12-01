@@ -1,0 +1,502 @@
+// The hub service. wdd serves it on the workstation for the SwiftUI
+// clients and for aix. See docs/split/README.md.
+//
+// wdd accepts only the client nodes in its allowlist (S3). The sandbox
+// never calls this service.
+syntax = "proto3";
+
+package webdiff.hub.v1alpha1;
+
+import "google/protobuf/timestamp.proto";
+import "webdiff/hub/v1alpha1/views.proto";
+
+option go_package = "github.com/tomhjp/webdiff/gen/webdiff/hub/v1alpha1;hubv1alpha1";
+option swift_prefix = "Hub";
+
+service HubService {
+  // GetHome returns the home view.
+  rpc GetHome(GetHomeRequest) returns (GetHomeResponse);
+
+  // Watch sends events until the client closes the stream. The first
+  // message is always a Hello. After a reconnect, the client must get
+  // its views again.
+  rpc Watch(WatchRequest) returns (stream WatchResponse);
+
+  // GetDiff returns the diff view of a checkout. wdd first gets a
+  // snapshot of the working tree and fetches the objects.
+  rpc GetDiff(GetDiffRequest) returns (GetDiffResponse);
+
+  // SaveSelection saves the changes that the diff view of a checkout
+  // excludes, for all clients.
+  rpc SaveSelection(SaveSelectionRequest) returns (SaveSelectionResponse);
+
+  // GetFile returns a directory or a file of a checkout.
+  rpc GetFile(GetFileRequest) returns (GetFileResponse);
+
+  // GetRawFile returns the bytes of a file of a checkout, up to a limit.
+  rpc GetRawFile(GetRawFileRequest) returns (GetRawFileResponse);
+
+  // GetSession returns the view of a pane, or of session n of a
+  // checkout.
+  rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
+
+  // StartSession finds or starts an agent session of a checkout.
+  rpc StartSession(StartSessionRequest) returns (StartSessionResponse);
+
+  // StreamTerminal sends the rows of a pane, and the heading of its
+  // checkout when the branch, the pull request, or the stats change.
+  rpc StreamTerminal(StreamTerminalRequest) returns (stream StreamTerminalResponse);
+
+  // SendKey presses one key in a pane.
+  rpc SendKey(SendKeyRequest) returns (SendKeyResponse);
+
+  // SendText pastes text in a pane, then presses Enter.
+  rpc SendText(SendTextRequest) returns (SendTextResponse);
+
+  // ResizeTerminal sets the terminal size of a pane to the size of the
+  // client.
+  rpc ResizeTerminal(ResizeTerminalRequest) returns (ResizeTerminalResponse);
+
+  // AttachFile writes a file on the sandbox for a session, and returns
+  // its path.
+  rpc AttachFile(AttachFileRequest) returns (AttachFileResponse);
+
+  // ArchiveSession records the scrollback of a session in the history.
+  rpc ArchiveSession(ArchiveSessionRequest) returns (ArchiveSessionResponse);
+
+  // StopSession archives and stops a webdiff session.
+  rpc StopSession(StopSessionRequest) returns (StopSessionResponse);
+
+  // ListHistory returns the archived sessions, the newest first.
+  rpc ListHistory(ListHistoryRequest) returns (ListHistoryResponse);
+
+  // GetHistory returns one archived session.
+  rpc GetHistory(GetHistoryRequest) returns (GetHistoryResponse);
+
+  // ForgetHistory stops showing an archive as a stopped session.
+  rpc ForgetHistory(ForgetHistoryRequest) returns (ForgetHistoryResponse);
+
+  rpc CreateWorktree(CreateWorktreeRequest) returns (CreateWorktreeResponse);
+  rpc RemoveWorktree(RemoveWorktreeRequest) returns (RemoveWorktreeResponse);
+  rpc RenameWorktree(RenameWorktreeRequest) returns (RenameWorktreeResponse);
+
+  // RewordCommit changes the message of a commit of the branch.
+  rpc RewordCommit(RewordCommitRequest) returns (RewordCommitResponse);
+
+  // CommitWorkingTree commits the working tree that the diff view showed.
+  rpc CommitWorkingTree(CommitWorkingTreeRequest) returns (CommitWorkingTreeResponse);
+
+  // ListComments returns the drafts of the user and the comments of
+  // agents for a checkout. aix review uses it.
+  rpc ListComments(ListCommentsRequest) returns (ListCommentsResponse);
+
+  // SaveComment adds or changes a draft. A change of an agent comment
+  // makes it a draft of the user.
+  rpc SaveComment(SaveCommentRequest) returns (SaveCommentResponse);
+
+  // DeleteComments deletes drafts and agent comments. aix review uses it
+  // after it posts the comments.
+  rpc DeleteComments(DeleteCommentsRequest) returns (DeleteCommentsResponse);
+
+  // SendComments sends comments to session n of the checkout as one
+  // prompt, then deletes them.
+  rpc SendComments(SendCommentsRequest) returns (SendCommentsResponse);
+
+  // SetBranchIssues sets the issues that the user wrote for a branch.
+  rpc SetBranchIssues(SetBranchIssuesRequest) returns (SetBranchIssuesResponse);
+}
+
+message GetHomeRequest {}
+
+message GetHomeResponse {
+  Home home = 1;
+}
+
+message WatchRequest {}
+
+message WatchResponse {
+  oneof event {
+    Hello hello = 1;
+    // home_changed tells that the home view changed.
+    HomeChanged home_changed = 2;
+    CheckoutChanged checkout_changed = 3;
+    SessionsChanged sessions_changed = 4;
+    TurnEnded turn_ended = 5;
+    CommentsChanged comments_changed = 6;
+    HistoryChanged history_changed = 7;
+    // sandbox_status tells that the connection to the sandbox went down
+    // or came back.
+    SandboxStatus sandbox_status = 8;
+  }
+}
+
+message Hello {}
+
+message HomeChanged {}
+
+message CheckoutChanged {
+  CheckoutRef ref = 1;
+}
+
+message SessionsChanged {}
+
+message TurnEnded {
+  CheckoutRef ref = 1;
+  string session = 2;
+  google.protobuf.Timestamp time = 3;
+}
+
+message CommentsChanged {
+  CheckoutRef ref = 1;
+}
+
+message HistoryChanged {}
+
+message SandboxStatus {
+  bool connected = 1;
+  // error is the reason when connected is false. It is from wdd, not
+  // from the sandbox.
+  string error = 2;
+}
+
+// Selection selects changes by what it excludes, so that a new commit is
+// selected.
+message Selection {
+  // excluded are commit SHAs and "working".
+  repeated string excluded = 1;
+}
+
+message GetDiffRequest {
+  CheckoutRef ref = 1;
+  oneof view {
+    // selection selects the changes. Not set uses the saved selection
+    // of the checkout, or all changes.
+    Selection selection = 2;
+    // commit_sha shows one commit with its message (the commit view).
+    string commit_sha = 3;
+  }
+  bool full_context = 4;
+  // columns is the width for delta. 0 is 120.
+  int32 columns = 5;
+  // n is the session number for the send button. 0 is session 1.
+  int32 n = 6;
+  // agent is the agent for the start button when session n does not
+  // run.
+  string agent = 7;
+}
+
+message GetDiffResponse {
+  DiffView diff = 1;
+}
+
+message SaveSelectionRequest {
+  CheckoutRef ref = 1;
+  Selection selection = 2;
+}
+
+message SaveSelectionResponse {}
+
+message GetFileRequest {
+  CheckoutRef ref = 1;
+  string path = 2;
+  // source shows a Markdown file as source.
+  bool source = 3;
+}
+
+message GetFileResponse {
+  FileView file = 1;
+}
+
+message GetRawFileRequest {
+  CheckoutRef ref = 1;
+  string path = 2;
+}
+
+message GetRawFileResponse {
+  bytes content = 1;
+  // content_type is sniffed by wdd.
+  string content_type = 2;
+  bool truncated = 3;
+}
+
+message GetSessionRequest {
+  oneof target {
+    string pane_id = 1;
+    CheckoutSession checkout = 2;
+  }
+}
+
+message CheckoutSession {
+  CheckoutRef ref = 1;
+  // n is the session number. 0 is session 1.
+  int32 n = 2;
+}
+
+message GetSessionResponse {
+  SessionView session = 1;
+}
+
+message StartSessionRequest {
+  CheckoutRef ref = 1;
+  int32 n = 2;
+  // new_session starts the session with the lowest free number.
+  bool new_session = 3;
+  string agent = 4;
+  // resume_history_id continues the Pi session of an archive.
+  string resume_history_id = 5;
+}
+
+message StartSessionResponse {
+  string pane_id = 1;
+  int32 n = 2;
+  string agent = 3;
+  bool started = 4;
+}
+
+message StreamTerminalRequest {
+  string pane_id = 1;
+  // with_heading also sends the heading of the checkout of the pane.
+  bool with_heading = 2;
+}
+
+message StreamTerminalResponse {
+  oneof update {
+    TerminalRows rows = 1;
+    Heading heading = 2;
+  }
+}
+
+// Key is a key that SendKey accepts.
+enum Key {
+  KEY_UNSPECIFIED = 0;
+  KEY_LEFT = 1;
+  KEY_UP = 2;
+  KEY_DOWN = 3;
+  KEY_RIGHT = 4;
+  KEY_ESCAPE = 5;
+  KEY_ENTER = 6;
+  KEY_CTRL_T = 7;
+}
+
+message SendKeyRequest {
+  string pane_id = 1;
+  Key key = 2;
+}
+
+message SendKeyResponse {}
+
+message SendTextRequest {
+  string pane_id = 1;
+  string text = 2;
+}
+
+message SendTextResponse {}
+
+message ResizeTerminalRequest {
+  string pane_id = 1;
+  int32 columns = 2;
+  int32 rows = 3;
+  int32 cell_width_px = 4;
+  int32 cell_height_px = 5;
+}
+
+message ResizeTerminalResponse {
+  bool resized = 1;
+  int32 columns = 2;
+  int32 rows = 3;
+}
+
+message AttachFileRequest {
+  string pane_id = 1;
+  string name = 2;
+  bytes content = 3;
+}
+
+message AttachFileResponse {
+  // path is the path on the sandbox, to paste in a message.
+  string path = 1;
+  string name = 2;
+  int64 size = 3;
+}
+
+message ArchiveSessionRequest {
+  string pane_id = 1;
+}
+
+message ArchiveSessionResponse {
+  string history_id = 1;
+  // text_path is the path of the plain-text scrollback on the sandbox,
+  // to give to the next agent.
+  string text_path = 2;
+}
+
+message StopSessionRequest {
+  string pane_id = 1;
+  // restart keeps the terminal size for the next session.
+  bool restart = 2;
+}
+
+message StopSessionResponse {
+  string history_id = 1;
+  string text_path = 2;
+}
+
+message ListHistoryRequest {
+  // ref selects the archives of one checkout. Not set selects all.
+  CheckoutRef ref = 1;
+}
+
+message ListHistoryResponse {
+  repeated HistoryRow entries = 1;
+}
+
+message GetHistoryRequest {
+  string id = 1;
+}
+
+message GetHistoryResponse {
+  HistoryRow entry = 1;
+  repeated StyledLine lines = 2;
+  bool truncated = 3;
+  string text_path = 4;
+  // resume is how the archive can be resumed, if it can.
+  ResumeMode resume = 5;
+  // n is the session number for a resume.
+  int32 n = 6;
+  bool can_forget = 7;
+}
+
+enum ResumeMode {
+  // The archive cannot be resumed.
+  RESUME_MODE_UNSPECIFIED = 0;
+  // StartSession with resume_history_id continues the Pi session.
+  RESUME_MODE_PI_SESSION = 1;
+  // StartSession starts a new session. The client shows text_path, for
+  // the user to give to the agent.
+  RESUME_MODE_NEW_SESSION = 2;
+}
+
+message ForgetHistoryRequest {
+  string id = 1;
+}
+
+message ForgetHistoryResponse {}
+
+message CreateWorktreeRequest {
+  CheckoutRef from = 1;
+  string branch = 2;
+  bool from_main = 3;
+  int32 pr = 4;
+}
+
+message CreateWorktreeResponse {
+  CheckoutRef ref = 1;
+  string path = 2;
+  bool created = 3;
+}
+
+message RemoveWorktreeRequest {
+  CheckoutRef ref = 1;
+}
+
+message RemoveWorktreeResponse {}
+
+message RenameWorktreeRequest {
+  CheckoutRef ref = 1;
+  string branch = 2;
+}
+
+message RenameWorktreeResponse {
+  CheckoutRef ref = 1;
+  string path = 2;
+}
+
+message RewordCommitRequest {
+  CheckoutRef ref = 1;
+  string sha = 2;
+  string message = 3;
+  // expected_head is DiffView.head_sha.
+  string expected_head = 4;
+}
+
+message RewordCommitResponse {
+  map<string, string> rewritten = 1;
+}
+
+message CommitWorkingTreeRequest {
+  CheckoutRef ref = 1;
+  string message = 2;
+  // expected_snapshot is DiffView.snapshot_sha.
+  string expected_snapshot = 3;
+}
+
+message CommitWorkingTreeResponse {
+  string sha = 1;
+}
+
+message ListCommentsRequest {
+  oneof target {
+    CheckoutRef ref = 1;
+    // path is a directory in a checkout on the sandbox. aix review uses
+    // it, because it knows only the directory.
+    string path = 2;
+  }
+}
+
+message ListCommentsResponse {
+  CheckoutRef ref = 1;
+  string head_sha = 2;
+  repeated ReviewComment comments = 3;
+}
+
+message SaveCommentRequest {
+  CheckoutRef ref = 1;
+  // id is the comment to change, or "" for a new draft. A change keeps
+  // the location.
+  string id = 2;
+  string file = 3;
+  string old_line = 4;
+  string new_line = 5;
+  string text = 6;
+  // head_sha is the HEAD of the view where the user wrote the comment.
+  string head_sha = 7;
+}
+
+message SaveCommentResponse {
+  ReviewComment comment = 1;
+}
+
+message DeleteCommentsRequest {
+  oneof target {
+    CheckoutRef ref = 1;
+    string path = 2;
+  }
+  repeated string ids = 3;
+}
+
+message DeleteCommentsResponse {
+  int32 deleted = 1;
+}
+
+message SendCommentsRequest {
+  CheckoutRef ref = 1;
+  int32 n = 2;
+  repeated string ids = 3;
+}
+
+message SendCommentsResponse {
+  int32 sent = 1;
+  string pane_id = 2;
+}
+
+message SetBranchIssuesRequest {
+  string branch = 1;
+  // repo is the repo of a reference with no repo, for example "#123".
+  string repo = 2;
+  // issues is the text that the user wrote.
+  string issues = 3;
+}
+
+message SetBranchIssuesResponse {
+  repeated Issue issues = 1;
+}

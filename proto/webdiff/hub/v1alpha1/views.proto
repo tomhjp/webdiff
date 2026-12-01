@@ -1,0 +1,466 @@
+// The view models that wdd sends to the clients. See
+// docs/split/README.md.
+//
+// wdd made each message from facts of the sandbox, which are not
+// trusted, with trusted code. A string can still contain text from the
+// sandbox: file names, commit messages, terminal output, branch names.
+// Clients show such text as text only. They do not open a URL or a path
+// without a click (S6), and they show control and bidi characters as
+// visible marks (S7).
+syntax = "proto3";
+
+package webdiff.hub.v1alpha1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/tomhjp/webdiff/gen/webdiff/hub/v1alpha1;hubv1alpha1";
+option swift_prefix = "Hub";
+
+// CheckoutKind is the kind of a checkout.
+enum CheckoutKind {
+  CHECKOUT_KIND_UNSPECIFIED = 0;
+  // A repo in the root directory of the sandbox.
+  CHECKOUT_KIND_REPO = 1;
+  // A managed worktree.
+  CHECKOUT_KIND_WORKTREE = 2;
+}
+
+// CheckoutRef identifies a checkout on the sandbox.
+message CheckoutRef {
+  CheckoutKind kind = 1;
+  // name is the slug of the checkout.
+  string name = 2;
+}
+
+// Summary counts the changed files and lines.
+message Summary {
+  int32 files = 1;
+  int32 insertions = 2;
+  int32 deletions = 3;
+}
+
+// Color is a terminal color. No value is the default color.
+message Color {
+  oneof value {
+    // indexed is a color of the 256-color palette. 0 to 15 are the
+    // colors of the theme of the client.
+    uint32 indexed = 1;
+    // rgb is 0xRRGGBB.
+    uint32 rgb = 2;
+  }
+}
+
+message Style {
+  Color fg = 1;
+  Color bg = 2;
+  bool bold = 3;
+  bool faint = 4;
+  bool italic = 5;
+  bool underline = 6;
+  bool strike = 7;
+}
+
+// Run is text with one style.
+message Run {
+  string text = 1;
+  Style style = 2;
+  // link is set when the text is a hyperlink.
+  Link link = 3;
+}
+
+// Link is the target of a hyperlink in terminal output.
+message Link {
+  oneof target {
+    // file is a file in a checkout. The client shows it with GetFile.
+    FileTarget file = 1;
+    // url is any other URL. The client shows it and opens it only after
+    // a click and a confirmation.
+    string url = 2;
+  }
+}
+
+message FileTarget {
+  CheckoutRef ref = 1;
+  string path = 2;
+  // line is 0 if not known.
+  int32 line = 3;
+}
+
+// StyledLine is one line of terminal output or of a diff.
+message StyledLine {
+  repeated Run runs = 1;
+}
+
+// PullRequest is the GitHub pull request of a branch.
+message PullRequest {
+  // repo is "owner/name". wdd checked the form. The URL is
+  // https://github.com/<repo>/pull/<number>.
+  string repo = 1;
+  int32 number = 2;
+  string title = 3;
+  PullRequestState state = 4;
+  ReviewState review = 5;
+}
+
+enum PullRequestState {
+  PULL_REQUEST_STATE_UNSPECIFIED = 0;
+  PULL_REQUEST_STATE_OPEN = 1;
+  PULL_REQUEST_STATE_DRAFT = 2;
+  PULL_REQUEST_STATE_MERGED = 3;
+  PULL_REQUEST_STATE_CLOSED = 4;
+}
+
+enum ReviewState {
+  // The review state is not known (the PR came from git ls-remote).
+  REVIEW_STATE_UNSPECIFIED = 0;
+  REVIEW_STATE_PENDING = 1;
+  REVIEW_STATE_APPROVED = 2;
+  REVIEW_STATE_CHANGES_REQUESTED = 3;
+}
+
+// Issue is a GitHub issue or pull request that a branch names.
+message Issue {
+  // repo is "owner/name". The URL is
+  // https://github.com/<repo>/issues/<number>.
+  string repo = 1;
+  int32 number = 2;
+  // label is the short form to show, for example "#123" or "corp#45".
+  string label = 3;
+}
+
+// BranchIssues are the issues of a branch: from its commit messages,
+// then the issues that the user wrote.
+message BranchIssues {
+  string branch = 1;
+  // base_repo is the GitHub repo of the worktrees of the branch, or ""
+  // if they are not all of one repo.
+  string base_repo = 2;
+  repeated Issue issues = 3;
+  // manual are the issues that the user wrote. The user can change them.
+  repeated Issue manual = 4;
+}
+
+// Heading is the first row of the diff and session views.
+message Heading {
+  CheckoutRef ref = 1;
+  // title is the repo name. For a worktree, it is the parent repo.
+  string title = 2;
+  // path is the absolute path on the sandbox.
+  string path = 3;
+  // display_path is path with "~" for the home directory.
+  string display_path = 4;
+  string branch = 5;
+  PullRequest pull_request = 6;
+  Summary stats = 7;
+}
+
+// Home is the home view.
+message Home {
+  string root_name = 1;
+  string root_display_path = 2;
+  // on_main are the repos that are developed on main, with their stats.
+  repeated CheckoutRow on_main = 3;
+  // repos are the other repos, with actions only.
+  repeated RepoRow repos = 4;
+  // worktree_groups are the worktrees, grouped by branch, the group with
+  // the most recent agent activity first.
+  repeated BranchGroup worktree_groups = 5;
+  // other_sessions are the sessions that are not of a checkout.
+  repeated SessionRow other_sessions = 6;
+  // branch_prefix is the default prefix of a new branch.
+  string branch_prefix = 7;
+  repeated string agents = 8;
+  string default_agent = 9;
+}
+
+// CheckoutRow is a repo or worktree on the home view.
+message CheckoutRow {
+  CheckoutRef ref = 1;
+  // label is the text at the left: the repo name.
+  string label = 2;
+  string path = 3;
+  string display_path = 4;
+  bool broken = 5;
+  // error is set when the stats are not available.
+  string error = 6;
+  string branch = 7;
+  // branch_label is branch without the branch prefix.
+  string branch_label = 8;
+  Summary all_changes = 9;
+  int32 commit_count = 10;
+  // commits are the last commits, the oldest first.
+  repeated CommitRow commits = 11;
+  // earlier_commits is the number of commits that commits does not have.
+  int32 earlier_commits = 12;
+  Summary uncommitted = 13;
+  bool dirty = 14;
+  repeated SessionRow sessions = 15;
+}
+
+message CommitRow {
+  string sha = 1;
+  string subject = 2;
+  Summary summary = 3;
+}
+
+// RepoRow is a repo that is not developed on main: work in it happens in
+// worktrees.
+message RepoRow {
+  CheckoutRef ref = 1;
+  string name = 2;
+  string path = 3;
+  string display_path = 4;
+  repeated SessionRow sessions = 5;
+}
+
+// BranchGroup is the worktrees of one branch, one for each repo.
+message BranchGroup {
+  // title is the branch without the prefix, or the directory name for a
+  // worktree with no branch.
+  string title = 1;
+  repeated PullRequest pull_requests = 2;
+  BranchIssues issues = 3;
+  repeated CheckoutRow worktrees = 4;
+}
+
+// SessionRow is a live pane or a stopped session.
+message SessionRow {
+  string session = 1;
+  // label is "session:window.pane" for a live pane, else the session.
+  string label = 2;
+  // pane_id is set for a live pane.
+  string pane_id = 3;
+  // description is the command and title, the session label of a
+  // webdiff session, or "stopped".
+  string description = 4;
+  string agent = 5;
+  // branch is the branch of a stopped session.
+  string branch = 6;
+  google.protobuf.Timestamp last_used = 7;
+  bool stopped = 8;
+  // history_id is set for a stopped session.
+  string history_id = 9;
+  bool spinning = 10;
+  bool managed = 11;
+  CheckoutRef ref = 12;
+  int32 n = 13;
+  // tag is "#n" for n > 1, else "".
+  string tag = 14;
+}
+
+// DiffView is the diff view of a checkout.
+message DiffView {
+  Heading heading = 1;
+  // head_sha, base_sha, and snapshot_sha are the commits of the view.
+  // Review comments and CommitWorkingTree use them.
+  string head_sha = 2;
+  string base_sha = 3;
+  string snapshot_sha = 4;
+  // choices are the commits of the branch, the oldest first, then the
+  // working tree.
+  repeated ChangeChoice choices = 5;
+  // commit_sha is set for the commit view.
+  string commit_sha = 6;
+  // selection_reset is set when the selection could not be shown, and
+  // the view shows all changes. wdd then forgets the saved selection.
+  string selection_reset = 7;
+  // empty_message is set when no file changed.
+  string empty_message = 8;
+  repeated CommitMessage commit_messages = 9;
+  // working_entry adds an entry for the working tree after the commit
+  // messages, which commits it with a new message.
+  bool working_entry = 10;
+  repeated FileDiff files = 11;
+  SessionTarget session = 12;
+  // other_sessions are the other running sessions of the checkout.
+  repeated SessionRow other_sessions = 13;
+  repeated string agents = 14;
+  // github is set when the checkout has a GitHub repo and commits. The
+  // Mac uses it for aix push and aix review.
+  GitHubTarget github = 15;
+  bool full_context = 16;
+}
+
+// ChangeChoice is one choice of the changes picker.
+message ChangeChoice {
+  // id is the commit SHA, or "working" for the working tree.
+  string id = 1;
+  // label is the short SHA and the subject, or "working tree".
+  string label = 2;
+  Summary summary = 3;
+  bool selected = 4;
+  // enabled is false for a working tree with no changes.
+  bool enabled = 5;
+  // current is true for the commit of the commit view.
+  bool current = 6;
+}
+
+message CommitMessage {
+  string sha = 1;
+  string author = 2;
+  google.protobuf.Timestamp date = 3;
+  string body = 4;
+  bool editable = 5;
+}
+
+message FileDiff {
+  string path = 1;
+  // heading is the file heading of delta, or path.
+  string heading = 2;
+  // on_disk is true if the file is in the working tree, so an editor can
+  // open it.
+  bool on_disk = 3;
+  // first_changed_line is the line in the new file of the first change.
+  int32 first_changed_line = 4;
+  bool binary = 5;
+  int32 added = 6;
+  int32 removed = 7;
+  repeated DiffLine lines = 8;
+}
+
+enum DiffLineKind {
+  DIFF_LINE_KIND_UNSPECIFIED = 0;
+  DIFF_LINE_KIND_CONTEXT = 1;
+  DIFF_LINE_KIND_ADD = 2;
+  DIFF_LINE_KIND_DELETE = 3;
+  // A line of delta that is not a source line: a hunk header or a box.
+  DIFF_LINE_KIND_DECORATION = 4;
+  // The first decoration line. A comment on it is a file comment.
+  DIFF_LINE_KIND_FILE_ANCHOR = 5;
+}
+
+// DiffLine is one line of a file diff. gutter is the line-number column
+// of delta. It is empty when the line has no gutter.
+message DiffLine {
+  DiffLineKind kind = 1;
+  // old_line and new_line are the numbers that comments use, or 0.
+  int32 old_line = 2;
+  int32 new_line = 3;
+  StyledLine gutter = 4;
+  StyledLine code = 5;
+}
+
+// SessionTarget is the agent session that the view sends comments to.
+message SessionTarget {
+  int32 n = 1;
+  string agent = 2;
+  // label is the agent and the tag, for example "pi #2".
+  string label = 3;
+  bool running = 4;
+  string pane_id = 5;
+}
+
+// GitHubTarget is what aix push and aix review need. aix checks each
+// value again.
+message GitHubTarget {
+  // repo is "owner/name".
+  string repo = 1;
+  // branch is the branch to push to, or "" if HEAD is on main or
+  // detached.
+  string branch = 2;
+  string head_sha = 3;
+  // dir is the absolute path of the checkout on the sandbox.
+  string dir = 4;
+  // full_view is true when the view shows the diff of the pull request:
+  // all the commits and no working tree changes.
+  bool full_view = 5;
+}
+
+// SessionView is the view of one terminal pane.
+message SessionView {
+  // heading is set if the pane is in a checkout.
+  Heading heading = 1;
+  string pane_id = 2;
+  string session = 3;
+  string agent = 4;
+  bool managed = 5;
+  int32 n = 6;
+  string tag = 7;
+  repeated SessionRow other_sessions = 8;
+  repeated string agents = 9;
+  // running is false if session n of the checkout does not run. Then the
+  // client can start it.
+  bool running = 10;
+}
+
+// TerminalRows changes the rows that the client has:
+// new = old[drop : drop+keep] + append.
+message TerminalRows {
+  bool reset = 1;
+  int32 drop = 2;
+  int32 keep = 3;
+  repeated StyledLine append = 4;
+}
+
+// FileView is a directory or a file of a checkout.
+message FileView {
+  CheckoutRef ref = 1;
+  // path is relative to the top of the checkout.
+  string path = 2;
+  oneof content {
+    DirectoryListing directory = 3;
+    TextFile text = 4;
+    MarkdownFile markdown = 5;
+    // placeholder is a message for a binary or large file.
+    string placeholder = 6;
+  }
+}
+
+message DirectoryListing {
+  repeated DirectoryEntry entries = 1;
+}
+
+message DirectoryEntry {
+  string name = 1;
+  bool is_dir = 2;
+  int64 size = 3;
+}
+
+// TextFile is a file with syntax colors.
+message TextFile {
+  string language = 1;
+  repeated StyledLine lines = 2;
+}
+
+// MarkdownFile is the source of a Markdown file. The client renders it,
+// and opens no link without a click.
+message MarkdownFile {
+  string source = 1;
+}
+
+message HistoryRow {
+  string id = 1;
+  string session = 2;
+  CheckoutRef ref = 3;
+  string branch = 4;
+  google.protobuf.Timestamp started = 5;
+  google.protobuf.Timestamp updated = 6;
+  bool live = 7;
+  bool running = 8;
+}
+
+enum CommentSource {
+  COMMENT_SOURCE_UNSPECIFIED = 0;
+  // A draft of the user, on wdd.
+  COMMENT_SOURCE_USER = 1;
+  // A comment that an agent added, on the sandbox.
+  COMMENT_SOURCE_AGENT = 2;
+}
+
+message ReviewComment {
+  string id = 1;
+  CommentSource source = 2;
+  // file is "" for an overall comment.
+  string file = 3;
+  // old_line and new_line are "n" or "a-b", or "" for a file comment.
+  string old_line = 4;
+  string new_line = 5;
+  string text = 6;
+  // author is the agent for an agent comment ("unknown" if the sandbox
+  // gives no author), else "".
+  string author = 7;
+  string head_sha = 8;
+  google.protobuf.Timestamp created = 9;
+  // outdated is true when HEAD is not head_sha.
+  bool outdated = 10;
+}

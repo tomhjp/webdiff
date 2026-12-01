@@ -1,0 +1,12 @@
+# Swift code for the clients. proto/generate.sh builds the plugins and
+# runs it.
+version: v2
+plugins:
+  - local: protoc-gen-swift
+    out: clients/WebdiffKit/Sources/WebdiffProto
+    opt:
+      - Visibility=Public
+  - local: protoc-gen-connect-swift
+    out: clients/WebdiffKit/Sources/WebdiffProto
+    opt:
+      - Visibility=Public
