@@ -1,0 +1,55 @@
+# Make sure that the generated proto code (Go and Swift) agrees with the
+# protos in proto/. If this check fails, run proto/generate.sh and commit
+# the result.
+name: proto
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    paths:
+      - ".github/workflows/proto.yml"
+      - "proto/**"
+      - "gen/**"
+      - "clients/WebdiffKit/Package.swift"
+      - "clients/WebdiffKit/Sources/WebdiffProto/**"
+      - "go.mod"
+      - "go.sum"
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    # The image has a Swift toolchain, which the Swift plugins need.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # proto/generate.sh builds the Swift plugins from source. The plugin
+      # versions come from Package.swift.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/webdiff/protoc-plugins
+          key: protoc-plugins-${{ runner.os }}-${{ hashFiles('clients/WebdiffKit/Package.swift') }}
+
+      - name: Generate
+        run: |
+          swift --version
+          proto/generate.sh
+
+      - name: Check that the generated code is up to date
+        run: |
+          paths="gen clients/WebdiffKit/Sources/WebdiffProto"
+          status=$(git status --porcelain --untracked-files=all -- $paths)
+          if [ -n "$status" ]; then
+            echo "::error::The generated proto code is out of date. Run proto/generate.sh and commit the result."
+            echo "$status"
+            git diff -- $paths
+            exit 1
+          fi
