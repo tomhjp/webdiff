@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"html"
 	"html/template"
-	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -397,7 +396,3 @@ func strconvI(n int32) string { return strconv.Itoa(int(n)) }
 var repoRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
 func repoPattern(s string) bool { return repoRE.MatchString(s) }
-
-func logf(format string, args ...any) {
-	log.Printf("web: "+format, args...)
-}

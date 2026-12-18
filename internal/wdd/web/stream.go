@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"strings"
 
-	"connectrpc.com/connect"
 	hubv1 "github.com/tomhjp/webdiff/gen/webdiff/hub/v1alpha1"
 )
 
@@ -196,10 +195,4 @@ func (s *Server) writeStream(w http.ResponseWriter, v *hubv1.SessionView, ref *h
 	b.raw(`<button class="toggle stream-send" type="button" id="pane-send">send</button>`)
 	b.raw(`</div></div>`)
 	s.page(w, b.String(), agent)
-}
-
-// isNotFound reports whether err is a "not found" error of the hub
-// service.
-func isNotFound(err error) bool {
-	return connect.CodeOf(err) == connect.CodeNotFound
 }
