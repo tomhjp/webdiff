@@ -17,9 +17,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -87,6 +89,7 @@ func serve(args []string) error {
 	clients := fs.String("clients", "", "comma-separated stable node IDs of the client devices that can use the hub service")
 	sandboxNode := fs.String("sandbox-node", "", "stable node ID of the sandbox; wdd refuses it as a client")
 	sameNode := fs.Bool("insecure-same-node", false, "let wdd run on the sandbox node itself, for tests before there is a workstation; the sandbox can then read and change the state of wdd (docs/split/README.md, S10)")
+	redirectPort := fs.String("http-redirect-port", "", "port (for example 80) on the Tailscale IPs of this node that redirects plain HTTP to the HTTPS of -port, for the same clients; empty turns it off")
 	devListen := fs.String("dev-listen", "", "loopback address (for example 127.0.0.1:9420) of a hub service with no TLS and no identity check, for development")
 	maintner := fs.String("maintner", "", "base URL of a maintner server (for example http://maintner.corp.ts.net) that supplies the GitHub pull request of each branch")
 	prPoll := fs.Duration("pr-poll", 15*time.Minute, "interval of the git ls-remote poll for the pull requests of repos that maintner does not watch, or of all repos with no -maintner, while a branch of the repo has a commit from the last 3 hours; 0 turns the poll off")
@@ -194,6 +197,38 @@ func serve(args []string) error {
 			log.Printf("hub service on https://%s", addr)
 			go func() { errCh <- srv.ServeTLS(ln, "", "") }()
 		}
+		if *redirectPort != "" {
+			// The certificate of tailscale cert has only the
+			// MagicDNS name, so the redirect goes to that name.
+			host := strings.TrimSuffix(st.Self.DNSName, ".")
+			if host == "" {
+				return errors.New("-http-redirect-port: this node has no MagicDNS name")
+			}
+			if *port != "443" {
+				host = net.JoinHostPort(host, *port)
+			}
+			rh := (&tsauth.Allowlist{
+				WhoIs: lc,
+				Allow: allow,
+				Name:  "HTTP redirect",
+			}).Middleware(httpsRedirect(host))
+			for _, ip := range st.Self.TailscaleIPs {
+				addr := net.JoinHostPort(ip.String(), *redirectPort)
+				ln, err := net.Listen("tcp", addr)
+				if err != nil {
+					return err
+				}
+				srv := &http.Server{
+					Handler:           rh,
+					ReadHeaderTimeout: 10 * time.Second,
+				}
+				servers = append(servers, srv)
+				log.Printf("redirect from http://%s to https://%s", addr, host)
+				go func() { errCh <- srv.Serve(ln) }()
+			}
+		}
+	} else if *redirectPort != "" {
+		return errors.New("-http-redirect-port needs -port")
 	}
 	if *devListen != "" {
 		if err := loopback.CheckAddr(*devListen); err != nil {
@@ -230,4 +265,19 @@ func serve(args []string) error {
 	case <-time.After(5 * time.Second):
 	}
 	return nil
+}
+
+// httpsRedirect redirects each request to the same path and query on
+// https://host. It is not a permanent redirect: wdd can move to another
+// node (milestone 2 of docs/split/README.md).
+func httpsRedirect(host string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := url.URL{
+			Scheme:   "https",
+			Host:     host,
+			Path:     r.URL.Path,
+			RawQuery: r.URL.RawQuery,
+		}
+		http.Redirect(w, r, u.String(), http.StatusFound)
+	})
 }

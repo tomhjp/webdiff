@@ -523,7 +523,7 @@ var errEventsLost = connect.NewError(connect.CodeUnavailable, errors.New("events
 // the port on the Tailscale IPs, where only the nodes in hubNodes can
 // connect. devAddr is a loopback address with no check. Both can be "".
 // A listener that cannot start stops webdiff.
-func startSandboxAPI(auth *ownerAuth, port, hubNodes, devAddr string, errCh chan<- error) {
+func startSandboxAPI(ts *tailscaleNode, port, hubNodes, devAddr string, errCh chan<- error) {
 	h := sandboxAPIHandler()
 	serve := func(addr string, h http.Handler) {
 		ln, err := net.Listen("tcp", addr)
@@ -548,11 +548,11 @@ func startSandboxAPI(auth *ownerAuth, port, hubNodes, devAddr string, errCh chan
 			os.Exit(2)
 		}
 		checked := (&tsauth.Allowlist{
-			WhoIs: auth.lc,
+			WhoIs: ts.lc,
 			Allow: nodes,
 			Name:  "sandbox service",
 		}).Middleware(h)
-		for _, ip := range auth.ips {
+		for _, ip := range ts.ips {
 			serve(net.JoinHostPort(ip.String(), port), checked)
 		}
 	}

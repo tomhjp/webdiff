@@ -2,10 +2,11 @@ Keywords: webdiff, architecture, split, sandbox service, wdd, trustd, connect rp
 
 # Split webdiff into a sandbox service and a trusted server
 
-Status: **milestone 1, baseline parity done; cutover next** (see
-[Milestones](#milestones)). wdd serves a web UI made from the hub service, and
-it has the features of the old web UI, apart from the `aix` buttons (see
-[Progress](#progress)). The SwiftUI clients do slice A (home and diff) on iOS
+Status: **milestone 1 done (cutover on 2026-12-17); milestone 2 next** (see
+[Milestones](#milestones)). wdd serves the only web UI, made from the hub
+service, with the features of the old web UI apart from the `aix` buttons (see
+[Progress](#progress)). The old web UI of the sandbox and `aix browse` are
+gone. The SwiftUI clients do slice A (home and diff) on iOS
 and macOS, and wait for milestone 3. This doc is the tracker for the
 requirements and the decisions of the overhaul. Change it when a requirement
 changes, and add a line to the [change log](#change-log).
@@ -44,6 +45,8 @@ Code (see also the layout in the top-level `README.md`):
   `internal/loopback`: the checks of the development listeners.
 - `cmd/webdiff/split_test.go`, `cmd/webdiff/split_web_test.go`: end-to-end
   tests of both services and of the web UI in one process.
+- `deploy/`: `install.sh` and `redeploy.sh` run both services on this host
+  (see [How to run it](#how-to-run-it)).
 - The parity check of milestone 1:
   `~/investigations/2026-12-01-webdiff-web-parity/` (the harness, the
   findings, and the `aix` workflows that the web UI leaves out).
@@ -60,7 +63,7 @@ The new design moves all rendering to code that the sandbox does not control,
 and keeps the credentials on the laptop:
 
 1. **The sandbox service** runs on the sandbox, in the `webdiff` binary
-   (`cmd/webdiff`), next to the web UI of today. It is not trusted. It only gives facts (git objects, checkout metadata, terminal
+   (`cmd/webdiff`). It is not trusted. It only gives facts (git objects, checkout metadata, terminal
    output, history, agent review comments) and does actions that change only
    the sandbox (send input to a session, create a worktree, reword a commit).
 2. **The trusted server** (`wdd`) runs always on a new regular workstation
@@ -82,8 +85,8 @@ The result has about the same features as today.
    service and `wdd` run on the sandbox (`wdd` with `-insecure-same-node`).
    `wdd` serves the web UI. No `aix` and no other laptop program: `aix` is a
    part of the native clients. Steps: parity with the old web UI, side by side
-   and read-only (done, see Progress), then the cutover: one sandbox service on
-   the real cache dir, `wdd` as the only web UI, and the old web UI deleted.
+   and read-only, then the cutover: one sandbox service on the real cache dir,
+   `wdd` as the only web UI, and the old web UI deleted. **Done** (D29).
 2. **`wdd` on its own workstation** (E7, S2, S3, S10), still with web
    browsers as the clients.
 3. **The native clients.** The SwiftUI apps, with `aix -json` on the Mac for
@@ -284,10 +287,10 @@ The protos in `proto/` are the source of truth. Outline:
   `SendComments`.
 - Issues: `SetBranchIssues`.
 
-The agent API on the sandbox (Unix socket, plain HTTP and JSON as today):
-review add, review diff, worktree create, and the history text. The
-`webdiff-review` skill and `~/AGENTS.md` change from
-`http://$(tailscale ip -4)/api/…` to `curl --unix-socket …`.
+The agent API on the sandbox (Unix socket, plain HTTP and JSON): review add,
+diff, list, and delete, worktree create and remove, and the history text. The
+`webdiff-review` skill and `~/AGENTS.md` use `curl --unix-socket
+~/.cache/webdiff/agent.sock http://agent/api/…`.
 
 ### `aix`
 
@@ -299,7 +302,8 @@ review add, review diff, worktree create, and the history text. The
   `aix` gets a `hub` line (the URL of `wdd`).
 - `aix push`, `aix pull`, `aix open`, and `aix ssh` do not change. They use
   ssh to the sandbox, as today.
-- `aix browse` stays while the old web UI is there (E5).
+- `aix browse` is gone with the old web UI (D29). `aix review` needs the
+  `hub` line.
 - The Mac app is a UI for `aix`, as the VS Code extension is.
 
 ### Clients
@@ -337,7 +341,7 @@ review add, review diff, worktree create, and the history text. The
 | D14 | The drafts of the user from before the split (`review/<kind>-<name>.json`, no author) move to `wdd` one time, for all checkouts, the first time that `wdd` reads comments. After that, `wdd` shows a comment of the sandbox with no author as an agent comment, with the author `unknown`. | F6. No draft is lost in the change. Anything on the sandbox can write a comment with no author, so after the move such a comment must not show as the text of the user. |
 | D15 | `CommitWorkingTree` commits the files of the snapshot that the user saw: it fails if the snapshot SHA changed, and it leaves out the files that were too large for the snapshot. It adds the files in a private copy of the index, and commits only if the tree is the tree of the snapshot. Then it resets the real index to the new HEAD. | Commit what you saw. A test found that `git add -A` also committed a file that the diff did not show. An agent can change a file after the check of the snapshot. |
 | D16 | The sandbox service has two listeners: `-sandbox-api-port` on the Tailscale IPs with the node allowlist `-hub-nodes`, and `-sandbox-api-listen` on loopback with no identity check, for development. The loopback listener accepts only a request with a loopback `Host` (`internal/loopback`). `-web-ui=false` starts only the sandbox service, with no Tailscale. | The loopback listener gives the agents on the sandbox nothing that they do not have. The `Host` check stops a web page in a browser on the same host (DNS rebinding). A Mac test needs no Tailscale. |
-| D17 | `wdd` has `-port` (HTTPS from `tailscale cert`, with `-clients` and `-sandbox-node`) and `-dev-listen` (loopback, no TLS, no identity check, only a loopback `Host`). It refuses to start on the sandbox node, or with the sandbox as a client. `-insecure-same-node` lets it start on the sandbox node, for tests before there is a workstation (`deploy/split-dev.sh`). | S3, S9. The sandbox can read and change all of `wdd` on its own node, so that setup is only for tests. |
+| D17 | `wdd` has `-port` (HTTPS from `tailscale cert`, with `-clients` and `-sandbox-node`) and `-dev-listen` (loopback, no TLS, no identity check, only a loopback `Host`). It refuses to start on the sandbox node, or with the sandbox as a client. `-insecure-same-node` lets it start on the sandbox node, for tests and for milestone 1, before there is a workstation (`deploy/`). | S3, S9. The sandbox can read and change all of `wdd` on its own node, so that setup is only for tests. |
 | D18 | Diffs: `wdd` renders up to 8 files at the same time. A selection that is a contiguous run of commits (with the working tree only if it ends at the last commit) is a diff of two trees. Other selections apply patches in a temporary index, as today. | 0.17 s for 4 files on this host, 0.2 s for 4 files on the tempvm Mac. |
 | D19 | `wdd` keeps up to 100,000 lines of a pane. It renders each new line alone, and sends the line deltas of the sandbox as row deltas. `file://` links into a checkout become file targets; `http` and `https` links stay; others go. | As the stream of today. |
 | D20 | `aix` gets an optional `hub` line. With it, `aix review` reads and deletes the comments on `wdd` (Connect JSON with the standard library). Without it, `aix` uses the sandbox as today. | F8, while the web UI is there. |
@@ -348,6 +352,7 @@ review add, review diff, worktree create, and the history text. The
 | D25 | The hub service and the GET routes that make a change (`/agent/`) refuse a request with `Sec-Fetch-Site` `cross-site` or `same-site`. The hub service is on the API mux of safeweb, which refuses form posts, and a Connect call needs a JSON or proto content type. | A page of another site in the same browser has the identity of the laptop for `wdd`. |
 | D26 | Milestone 1 has no `aix` buttons. The copy button of the path of a checkout stays. | `aix` is a part of the native clients. The workflows are in `client-workflows.md` of the parity investigation. |
 | D27 | The pull request tracker and the issue parser are in `internal/prs`, for `wdd` and the old web UI. The facts that select a query (the GitHub repo of the default remote, the branch, its commit, the commit times, and the lines of the commit messages that can name issues) come from repostats; for `wdd`, the sandbox service sends them (`Commit.committed`, `Commit.issue_lines`). `wdd` keeps the issues that the user wrote (`branch-issues.json` in its data dir; `-import-branch-issues` copies the old file one time). | One copy of the code during the change over. The sandbox picks only a repo and a branch, which `prs` checks; the hosts are those of the config of `wdd`. Only the issue lines of the messages go over the network, not the bodies. |
+| D29 | The cutover on this host (milestone 1). Two user services from `deploy/install.sh` and `deploy/redeploy.sh`: `webdiff` (the sandbox service on `127.0.0.1:9419`, the agent API on its socket, the real cache dir `~/.cache/webdiff`) and `wdd` (HTTPS on port 443 of the Tailscale IPs, a non-permanent redirect from port 80 with `-http-redirect-port`, `-insecure-same-node`, `-dev-listen 127.0.0.1:9420`, data in `~/.local/share/wdd`). The config is `~/.config/webdiff/env`. The binaries are in `~/.local/share/webdiff/bin`, and only `wdd` gets `cap_net_bind_service`. `webdiff -web-url` puts the URL of `wdd` in the replies of the agent API, which also gets worktree remove. `aix` has no `browse`, ignores the old `web` and `browser` lines, and `aix review` needs `hub`. | The user's decision (2026-12-17): the cutover as proposed. A new data dir for `wdd`, so that the drafts of the user move from the real cache dir one time (D14); the test `wdd` had moved none. One process on the repos: two used up the inotify watches. The old URL `http://<sandbox>/` still works through the redirect. |
 | D28 | Generated files (the `linguist-generated` attribute in the `.gitattributes` of the target tree, or a "Code generated … DO NOT EDIT" header) have no lines in `GetDiff`; `GetDiffRequest.file` renders one file. Renamed files have `old_path`, and each diff of a file has the two paths and `-M`. | Parity with the uncommitted work of `main` (generated files, renames). The sandbox can collapse a file this way; the view shows that it is collapsed, with its line counts. |
 
 ## Open questions
@@ -375,7 +380,7 @@ notifications at turn end (APNs from `wdd`), `aix pull` from the Mac app.
    on the servers, then follow the slices.
 5. **Web UI on `wdd` (milestone 1).** Done: `internal/wdd/web`, and the
    parity check with the old web UI (see Progress).
-6. **Change over on this host (milestone 1).** One sandbox service on the real
+6. **Change over on this host (milestone 1).** Done (D29). One sandbox service on the real
    cache dir (history, review comments, attachments), so that the drafts move
    to `wdd` one time (D14) and the history is the history of today. `wdd`
    serves the web UI on the Tailscale IPs. Remove the old web UI from the
@@ -403,8 +408,12 @@ and delete, worktree create, and the history text.
 Also done: PRs and issues (`internal/prs`, D27), `SetBranchIssues`,
 generated files and renames (D28).
 
-Not done on the servers: `-hub-nodes` and `-port` on real nodes (needs the
-workstation).
+Not done on the servers: `-hub-nodes` on real nodes (needs the workstation).
+`-port` runs on this host since the cutover.
+
+Cutover (D29): the old web UI is deleted from `cmd/webdiff` (its pages,
+assets, handlers, and tests), with `aix browse`. `webdiff` serves only the
+sandbox service and the agent API.
 
 Web UI of `wdd` (`internal/wdd/web`, `cmd/webdiff/split_web_test.go`, the JS
 tests in `internal/wdd/web/assets/*.test.cjs`): all pages of the old web UI
@@ -419,30 +428,25 @@ page).
 
 ## How to run it
 
-The web UI of `wdd` is on the same listeners as the hub service: on this host
-`http://127.0.0.1:9420/` (development listener) and
-`https://<sandbox>.<tailnet>.ts.net:8443/` for the client nodes.
+On this host (milestone 1), `deploy/install.sh` runs both services as user
+units, and `deploy/redeploy.sh` builds and restarts both after a change (see
+`deploy/README.md`). The web UI and the hub service are at
+`https://<sandbox>.<tailnet>.ts.net/` for the client nodes of
+`~/.config/webdiff/env` (`http://` redirects there), and at
+`http://127.0.0.1:9420/` on this host. `wdd` runs with `-insecure-same-node`,
+so the sandbox can read and change all of it (see `docs/security.md`).
 
-To test the clients before there is a workstation, `deploy/split-dev.sh
-install` runs both services on the sandbox, next to the webdiff of today:
-the sandbox service from the checkout on 127.0.0.1:9419, and `wdd` with
-`-insecure-same-node` on port 8443 of the Tailscale IPs, for the client nodes
-in `~/.config/webdiff-split/env`. `deploy/split-dev.sh deploy` builds and
-restarts both after a change. The sandbox can read and change all of that
-`wdd`, so it is only for tests.
-
-On the sandbox, the current webdiff with the sandbox service (the web UI does
-not change):
+When the workstation is there (milestone 2), on the sandbox:
 
 ```
-webdiff -sandbox-api-port 9419 -hub-nodes <stable node ID of the workstation> [the flags of today]
+webdiff -sandbox-api-port 9419 -hub-nodes <stable node ID of the workstation> -web-url https://<workstation>.<tailnet>.ts.net [the other flags]
 ```
 
 On the workstation (find the stable node IDs with `tailscale status --json`):
 
 ```
 wdd serve -sandbox http://<Tailscale IP of the sandbox>:9419 \
-  -port 443 -clients <laptop node ID>,<phone node ID> -sandbox-node <sandbox node ID>
+  -port 443 -http-redirect-port 80 -clients <laptop node ID>,<phone node ID> -sandbox-node <sandbox node ID>
 ```
 
 The workstation needs delta and a git config with `core.pager = delta` for the
@@ -453,11 +457,14 @@ use `https://<workstation>.<tailnet>.ts.net`, and `aix` gets
 For development on one host, with no Tailscale checks:
 
 ```
-webdiff -sandbox-api-listen 127.0.0.1:9419 [-web-ui=false]
+webdiff -sandbox-api-listen 127.0.0.1:9419 -agent-socket off -pull=false
 wdd serve -sandbox http://127.0.0.1:9419 -dev-listen 127.0.0.1:9420
 wdd ctl home
 wdd ctl diff [-color] [-exclude working] worktrees/<name>
 ```
+
+Use other ports (and another `XDG_CACHE_HOME` for `webdiff`) when the deployed
+services run on the same host.
 
 The clients from this host: `clients/tempvm.sh test`, `build`, `e2e
 <root.tgz>`, `ios [<route>]`, and `mac [<route>]` (see the script).
@@ -575,3 +582,8 @@ Raw logs: `~/investigations/2026-11-28-webdiff-split-validation/`.
   `DiffView.branch_prefix`, `FileView.display_path`. The parity check with the
   old web UI, side by side and read-only, in
   `~/investigations/2026-12-01-webdiff-web-parity/`.
+- 2026-12-17: The cutover (D29): `wdd` is the only web UI on this host, on
+  port 443 with a redirect from port 80; one sandbox service on the real cache
+  dir; the old web UI and `aix browse` are deleted; `docs/security.md` is
+  rewritten for the new model; the skill and `~/AGENTS.md` use the agent
+  socket. `deploy/split-dev.sh` is gone.

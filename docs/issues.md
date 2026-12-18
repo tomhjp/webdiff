@@ -13,6 +13,7 @@ When the commits name no issue, **+ issue** on the branch line opens a field
 where you can write them: `#123`, `corp#45`, `oss#6`, `owner/repo#7`, or a
 GitHub URL, separated by spaces or commas. Enter saves, and Escape cancels.
 The pencil after issues that you wrote changes them; an empty list removes
-them. Webdiff keeps them for each branch in
-`~/.config/webdiff/branch-issues.json`, and a worktree rename moves them to
-the new branch. The diff and stream pages do not show issues.
+them. `wdd` keeps them for each branch in `branch-issues.json` in its data
+dir (`~/.local/share/wdd`), and a worktree rename moves them to the new
+branch. `-import-branch-issues` of `wdd` copies the old file,
+`~/.config/webdiff/branch-issues.json`, one time. The diff and stream pages do not show issues.

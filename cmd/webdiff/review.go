@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -64,14 +63,6 @@ const (
 	maxReviewComments    = 500
 	maxReviewCommentText = 20000
 )
-
-func registerReviewRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("/api/review/list", handleReviewList)
-	mux.HandleFunc("/api/review/add", handleReviewAdd)
-	mux.HandleFunc("/api/review/delete", handleReviewDelete)
-	mux.HandleFunc("/api/review/diff", handleReviewDiff)
-	mux.HandleFunc("/api/review/save", handleReviewSave)
-}
 
 // reviewFile returns the path of the review file of ref.
 func reviewFile(ref repoRef) string {
@@ -326,7 +317,7 @@ func handleReviewAdd(w http.ResponseWriter, r *http.Request) {
 	go notifyAgentComments(ref)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo":  ref.url,
-		"url":   "http://" + r.Host + ref.url,
+		"url":   webURL + ref.url,
 		"head":  head,
 		"ids":   ids,
 		"total": len(cs),
@@ -576,95 +567,4 @@ func parseLineRange(s string) (start, end int, ok bool) {
 		}
 	}
 	return start, end, true
-}
-
-// reviewSaveRequest is the body of POST /api/review/save.
-type reviewSaveRequest struct {
-	// Repo is the URL path of the diff page.
-	Repo string `json:"repo"`
-	// ID is the comment to change, or "" for a new comment. A change
-	// of a comment of an agent makes it a comment of the user.
-	ID string `json:"id"`
-	// File, OldLine and NewLine are the location of a new comment. A
-	// change keeps the location.
-	File    string `json:"file"`
-	OldLine string `json:"oldLine"`
-	NewLine string `json:"newLine"`
-	Text    string `json:"text"`
-}
-
-// handleReviewSave adds or changes a review comment of the user. The
-// diff page calls it. It returns the comment.
-func handleReviewSave(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed", nil)
-		return
-	}
-	var req reviewSaveRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad JSON: "+err.Error(), nil)
-		return
-	}
-	ref, err := reviewTarget(req.Repo, "")
-	if err != nil {
-		writeJSONError(w, http.StatusNotFound, err.Error(), nil)
-		return
-	}
-	text := strings.TrimSpace(req.Text)
-	if text == "" || len(text) > maxReviewCommentText {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("the text must have 1 to %d bytes", maxReviewCommentText), nil)
-		return
-	}
-	for _, l := range []string{req.OldLine, req.NewLine} {
-		if l = strings.TrimSpace(l); l != "" {
-			if _, _, ok := parseLineRange(l); !ok {
-				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("line %q is not \"n\" or \"a-b\"", l), nil)
-				return
-			}
-		}
-	}
-	head := checkoutHead(r.Context(), ref.abs)
-
-	reviewMu.Lock()
-	defer reviewMu.Unlock()
-	cs, err := loadReview(ref)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error(), nil)
-		return
-	}
-	var saved reviewComment
-	if req.ID != "" {
-		i := slices.IndexFunc(cs, func(c reviewComment) bool { return c.ID == req.ID })
-		if i < 0 {
-			writeJSONError(w, http.StatusNotFound, "no comment "+req.ID, nil)
-			return
-		}
-		cs[i].Text = text
-		cs[i].Author = ""
-		saved = cs[i]
-	} else {
-		if len(cs) >= maxReviewComments {
-			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("a checkout can have at most %d comments", maxReviewComments), nil)
-			return
-		}
-		saved = reviewComment{
-			ID:      newReviewID(),
-			File:    req.File,
-			OldLine: strings.TrimSpace(req.OldLine),
-			NewLine: strings.TrimSpace(req.NewLine),
-			Text:    text,
-			Head:    head,
-			Created: time.Now().UTC(),
-		}
-		cs = append(cs, saved)
-	}
-	if err := saveReview(ref, cs); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, err.Error(), nil)
-		return
-	}
-	go notifyAgentComments(ref)
-	saved.Outdated = saved.Head != head
-	writeJSON(w, http.StatusOK, map[string]any{
-		"comment": saved,
-	})
 }

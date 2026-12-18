@@ -1,42 +1,55 @@
 #!/usr/bin/env bash
-# One-time setup for running webdiff as a per-user systemd service on this
-# machine. Safe to re-run: it's idempotent. Day-to-day rebuilds should use
-# redeploy.sh instead.
+# One-time setup of webdiff on this host: the config, the user services
+# webdiff and wdd (see deploy/common.sh), and linger. It is safe to run it
+# again. Use redeploy.sh after a change.
+#
+#   deploy/install.sh [code dir]
+#
+# The code dir is the directory that contains the git repos. The default
+# is the parent directory of this checkout.
 set -euo pipefail
+# shellcheck source=deploy/common.sh
+. "$(dirname "$0")/common.sh"
 
-repo_root="$(cd "$(dirname "$0")/.." && pwd)"
-unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-
-# The serve root: a directory containing your git repos. Defaults to the parent
-# of webdiff's repo root; pass a path to override.
 code_dir="$(cd "${1:-$repo_root/..}" && pwd)"
 
-# go isn't always on the PATH under a bare systemd/cron environment.
-export PATH=/usr/local/go/bin:$PATH
+if [ ! -e "$env_file" ]; then
+	mkdir -p "$conf_dir"
+	self=$(tailscale status --json | jq -r .Self.ID)
+	cat >"$env_file" <<EOF2
+# Config of webdiff and wdd (deploy/common.sh). Run deploy/redeploy.sh
+# after a change.
 
-echo "==> Building webdiff"
-( cd "$repo_root" && go build -o webdiff ./cmd/webdiff )
+# The directory that contains the git repos.
+CODE_DIR=$code_dir
+# Flags of the sandbox service (the agent of new sessions, the branch
+# prefix, the repos that are developed on main).
+SANDBOX_FLAGS="-agent=pi -branch-prefix=tomhjp/"
+# The HTTPS port of wdd on the Tailscale IPs of this node, and the port
+# that redirects plain HTTP to it.
+WDD_PORT=443
+WDD_REDIRECT_PORT=80
+# The stable node IDs (tailscale status --json) of the clients that can
+# use wdd, for example the laptop and the phone. Separate them with
+# commas.
+WDD_CLIENTS=
+# This node. wdd refuses it as a client.
+WDD_SANDBOX_NODE=$self
+# Other flags of wdd: the sources of the pull requests, and the branch
+# issues of the webdiff of before the split.
+WDD_FLAGS="-maintner=http://maintner.corp.ts.net -git-proxy=git://rogitproxy.corp.ts.net -import-branch-issues=$conf_dir/branch-issues.json"
+EOF2
+	echo "wrote $env_file: set WDD_CLIENTS, then run deploy/install.sh again"
+	exit 1
+fi
 
-# Port 80 is privileged; grant the binary the capability to bind it rather
-# than running the whole service as root. setcap needs sudo but the service
-# itself stays a normal user unit.
-echo "==> Granting cap_net_bind_service (needed to bind port 80)"
-sudo setcap cap_net_bind_service=+ep "$repo_root/webdiff"
+build
+write_units
 
-echo "==> Installing user service to $unit_dir (code dir: $code_dir)"
-mkdir -p "$unit_dir"
-sed -e "s|__CODE_DIR__|$code_dir|g" \
-	"$repo_root/deploy/webdiff.service" \
-	> "$unit_dir/webdiff.service"
-chmod 644 "$unit_dir/webdiff.service"
-
-# Linger lets the user service run without an active login session, so
-# webdiff survives logout and starts on boot.
-echo "==> Enabling linger for $USER"
+# Linger lets the user services run with no login session, so that they
+# stay up after a logout and start at boot.
 sudo loginctl enable-linger "$USER"
-
-echo "==> Enabling and starting webdiff"
-systemctl --user daemon-reload
-systemctl --user enable --now webdiff
-
-systemctl --user --no-pager status webdiff | head -n 5
+systemctl --user enable "${units[@]}" >/dev/null
+systemctl --user restart "${units[@]}"
+sleep 2
+status

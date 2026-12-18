@@ -27,7 +27,6 @@ function activate(context) {
     output,
     vscode.commands.registerCommand('aix.sendToGitHub', () => report(sendToGitHub())),
     vscode.commands.registerCommand('aix.fetchFromGitHub', () => report(fetchFromGitHub())),
-    vscode.commands.registerCommand('aix.browse', () => report(aix('aix: opening webdiff', ['browse']))),
   );
   if (vscode.env.remoteName === 'ssh-remote') {
     warnUnsafeSettings();

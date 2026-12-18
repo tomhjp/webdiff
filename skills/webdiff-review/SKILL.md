@@ -28,11 +28,10 @@ of the user, or to the agent that wrote the code. The user decides.
 
 ## 1. Get the checkout
 
-The webdiff server is on this host:
-
-```sh
-WEBDIFF="http://$(tailscale ip -4)"
-```
+The webdiff agent API is on a Unix socket on this host,
+`~/.cache/webdiff/agent.sock`. Each request below uses it with
+`curl --unix-socket ~/.cache/webdiff/agent.sock http://agent/api/...`. The
+host name `agent` is only a placeholder; curl connects to the socket.
 
 - **Your own work, or a branch that is checked out:** use the checkout that
   you are in. It must be a repo in `~/ai` or a worktree in `~/ai/wt`.
@@ -40,10 +39,11 @@ WEBDIFF="http://$(tailscale ip -4)"
   also for a PR from a fork:
 
   ```sh
-  curl -sS --fail-with-body -X POST "$WEBDIFF/api/worktrees/create" \
+  curl -sS --fail-with-body --unix-socket ~/.cache/webdiff/agent.sock \
+    -X POST http://agent/api/worktrees/create \
     -H 'Content-Type: application/json' \
     -d '{"repo":"tailscale","pr":22688}'
-  # {"path":"/home/ubuntu/ai/wt/tailscale/review-pr-22688","url":"/worktrees/tailscale-review-pr-22688/"}
+  # {"path":"/home/ubuntu/ai/wt/tailscale/review-pr-22688","url":"https://<wdd>/worktrees/tailscale-review-pr-22688/"}
   ```
 
   `repo` is the directory name in `~/ai`. Work in `path`. If the worktree is
@@ -76,8 +76,8 @@ it.
    the diff page shows. Comments can be only on its lines:
 
    ```sh
-   curl -sS "$WEBDIFF/api/review/diff?path=$PWD"
-   curl -sS "$WEBDIFF/api/review/diff?path=$PWD&file=ipn/ipnlocal/serve.go"
+   curl -sS --unix-socket ~/.cache/webdiff/agent.sock "http://agent/api/review/diff?path=$PWD"
+   curl -sS --unix-socket ~/.cache/webdiff/agent.sock "http://agent/api/review/diff?path=$PWD&file=ipn/ipnlocal/serve.go"
    ```
 
    Each line is `<oldLine> <newLine> <kind> <text>`. `.` tells that the line
@@ -176,7 +176,8 @@ EOF
 jq -n --arg path "$PWD" --arg head "$HEAD_SHA" --arg author pi \
   --slurpfile c /tmp/review-comments.json \
   '{path: $path, head: $head, author: $author, comments: $c[0]}' |
-curl -sS --fail-with-body -X POST "$WEBDIFF/api/review/add" \
+curl -sS --fail-with-body --unix-socket ~/.cache/webdiff/agent.sock \
+  -X POST http://agent/api/review/add \
   -H 'Content-Type: application/json' --data @-
 ```
 
@@ -197,23 +198,31 @@ curl -sS --fail-with-body -X POST "$WEBDIFF/api/review/add" \
 Make sure that the comments are there:
 
 ```sh
-curl -sS "$WEBDIFF/api/review/list?path=$PWD" | jq '.comments[] | {id, file, newLine, oldLine, outdated}'
+curl -sS --unix-socket ~/.cache/webdiff/agent.sock "http://agent/api/review/list?path=$PWD" |
+  jq '.comments[] | {id, author, file, newLine, oldLine, outdated}'
 ```
 
 ## 6. Review again
 
-When the change gets new commits, list your comments first. Do not add the
-same comment again. Delete your comments that are no longer correct, by id.
+When the change gets new commits or new working-tree edits, list your
+comments first. Do not add the same comment again. Delete your comments that
+are addressed or no longer correct, by id. Do this also when you make the
+changes yourself (for example, when the user tells you to implement your
+review comments). A comment that is addressed stays on the page until you
+delete it, and the user must not have to sort out which comments still apply.
 Delete only the comments that have your `author`:
 
 ```sh
-curl -sS --fail-with-body -X POST "$WEBDIFF/api/review/delete" \
+curl -sS --fail-with-body --unix-socket ~/.cache/webdiff/agent.sock \
+  -X POST http://agent/api/review/delete \
   -H 'Content-Type: application/json' \
   -d '{"path":"'"$PWD"'","ids":["<id>","<id>"]}'
 ```
 
-The list API also shows the comments of the user, which have no `author`. Do
-not delete or change them.
+The list API shows only the comments on the sandbox: those of agents. The
+comments of the user are not on the sandbox, and you do not see them. A
+comment with no `author` or the author `unknown` is not yours: do not delete
+it.
 
 ## 7. Tell the user
 
@@ -224,5 +233,4 @@ Reply with:
 - What you ran (build, tests, a reproduction), and what you did not examine.
 
 Remind the user that the comments are only on webdiff. To send them to GitHub,
-the user makes an `aix review` command in the comments modal, and runs it on the
-laptop.
+the user runs `aix review <owner/name> <path>` on the laptop.

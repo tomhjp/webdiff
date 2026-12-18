@@ -2,13 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"html"
-	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,8 +15,6 @@ import (
 	"sync"
 	"time"
 
-	terminal "github.com/buildkite/terminal-to-html/v3"
-	"github.com/tomhjp/webdiff/internal/prs"
 	"github.com/tomhjp/webdiff/internal/repostats"
 )
 
@@ -43,22 +37,6 @@ type Comment struct {
 	// Author is the name of the agent that wrote the comment (see
 	// review.go), or "" for a comment of the user.
 	Author string `json:"author,omitempty"`
-}
-
-// sendRequest is the body of POST /api/comments/send.
-//
-// Repo is the URL path the browser was viewing (e.g. "/webdiff"); the
-// server translates it to an absolute filesystem path and uses the
-// path basename to derive a `<base>-wd` Rex session that's
-// dedicated to this repo. No pane-picker fields any more — the
-// "session per repo" model auto-creates the session on first send.
-//
-// N is the number of the agent session of the checkout that gets the
-// comments (see agent_sessions.go). 0 selects session 1.
-type sendRequest struct {
-	Repo     string    `json:"repo"`
-	N        int       `json:"n,omitempty"`
-	Comments []Comment `json:"comments"`
 }
 
 // wdSessionRepo maps a *-wd session name to the repo it was spawned
@@ -200,37 +178,6 @@ func onRexTurnEnd(s rexSession) {
 	}
 }
 
-// handleSessionsSpinning returns a JSON object of session-name → true
-// for every *-wd session currently spinning, for the listing page's
-// live spinner indicators.
-func handleSessionsSpinning(w http.ResponseWriter, r *http.Request) {
-	result := make(map[string]bool)
-	for _, s := range rexc.snapshot() {
-		if s.spinning {
-			result[s.Label] = true
-		}
-	}
-	writeJSON(w, http.StatusOK, result)
-}
-
-func registerAgentRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("/api/comments/send", handleCommentsSend)
-	mux.HandleFunc("/api/pane/stream", handlePaneStream)
-	mux.HandleFunc("/api/pane/input", handlePaneInput)
-	mux.HandleFunc("/api/pane/resize", handlePaneResize)
-	mux.HandleFunc("/api/pane/restart", handlePaneKill)
-	mux.HandleFunc("/api/pane/stop", handlePaneKill)
-	mux.HandleFunc("/api/pane/history-url", handlePaneHistoryURL)
-	mux.HandleFunc("/api/pane/attach", handlePaneAttach)
-	mux.HandleFunc("/api/sessions/spinning", handleSessionsSpinning)
-	mux.HandleFunc("/api/sessions/turn-events", handleTurnEvents)
-	mux.HandleFunc("/api/worktrees/create", handleWorktreeCreate)
-	mux.HandleFunc("/api/worktrees/remove", handleWorktreeRemove)
-	mux.HandleFunc("/api/worktrees/rename", handleWorktreeRename)
-	mux.HandleFunc("/api/branch-issues", handleBranchIssues)
-	mux.HandleFunc("/api/history/forget", handleHistoryForget)
-}
-
 // maxAttachmentBytes is the upper bound on a single attachment after
 // base64 decoding. 20 MB comfortably covers logs and small binaries
 // without inviting OOM from a runaway upload; the base64'd JSON body
@@ -262,140 +209,6 @@ func sanitizeAttachmentName(name string) string {
 		name = name[:80]
 	}
 	return name
-}
-
-// handlePaneAttach writes a single attachment to disk and returns the
-// absolute path so the client can paste it into the next message as
-// an appendix. The pane has to be a webdiff-managed session — we
-// derive the session name from the paneID so an attacker who got a
-// hold of a foreign pane id can't drop files using our endpoint.
-//
-// Attachments live under attachmentsRoot/<session>/<timestamp>-<name>.
-// One subdir per session means a session restart can clear just its
-// own staging area without sweeping everyone else's pending uploads.
-func handlePaneAttach(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	// Cap the body before we even read it: a 30 MB ceiling lets a
-	// fully base64'd 20 MB binary land with room for envelope, and
-	// stops a hostile client from streaming gigabytes into json.Decode.
-	r.Body = http.MaxBytesReader(w, r.Body, int64(maxAttachmentBytes*4/3+4096))
-	var req struct {
-		PaneID        string `json:"paneID"`
-		Name          string `json:"name"`
-		ContentBase64 string `json:"contentBase64"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.PaneID == "" {
-		http.Error(w, "paneID required", http.StatusBadRequest)
-		return
-	}
-	if req.ContentBase64 == "" {
-		http.Error(w, "contentBase64 required", http.StatusBadRequest)
-		return
-	}
-	data, err := base64.StdEncoding.DecodeString(req.ContentBase64)
-	if err != nil {
-		http.Error(w, "contentBase64 not valid base64: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if len(data) > maxAttachmentBytes {
-		http.Error(w, fmt.Sprintf("attachment too large (%d bytes, max %d)", len(data), maxAttachmentBytes), http.StatusRequestEntityTooLarge)
-		return
-	}
-	ctx := r.Context()
-	session, _, err := paneSession(ctx, req.PaneID)
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, "look up pane session: "+err.Error(), nil)
-		return
-	}
-	if !isWebdiffSession(session) {
-		http.Error(w, "pane is not in a webdiff-managed session", http.StatusForbidden)
-		return
-	}
-	if attachmentsRoot == "" {
-		http.Error(w, "attachments root not configured", http.StatusInternalServerError)
-		return
-	}
-	dir := filepath.Join(attachmentsRoot, session)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "mkdir attachments dir: "+err.Error(), nil)
-		return
-	}
-	name := sanitizeAttachmentName(req.Name)
-	final := filepath.Join(dir, fmt.Sprintf("%d-%s", time.Now().UnixNano(), name))
-	if err := os.WriteFile(final, data, 0600); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "write attachment: "+err.Error(), nil)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"path":  final,
-		"name":  name,
-		"bytes": len(data),
-	})
-}
-
-// handleTurnEvents streams turn-ended events as Server-Sent Events.
-// Each event is a JSON turnEvent. The connection stays open until the
-// client disconnects; the subscriber channel is closed on cleanup so
-// the Rex client stops sending to it.
-//
-// Subscribers connect from the desktop client to auto-pull a repo
-// when its agent finishes a turn. Browsers could also subscribe to
-// drive future UI; v1 only uses it from client_events.go.
-func handleTurnEvents(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	ch, cancel := subscribeTurnEvents()
-	defer cancel()
-
-	// Initial comment so any HTTP-2 / proxy buffer flushes the headers
-	// and clients see a connected state right away.
-	fmt.Fprint(w, ": connected\n\n")
-	flusher.Flush()
-
-	ctx := r.Context()
-	// Light keepalive so an idle subscriber's intermediary doesn't
-	// time the connection out. Half of typical 60 s proxy idle.
-	keepalive := time.NewTicker(30 * time.Second)
-	defer keepalive.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-keepalive.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-		case ev := <-ch:
-			data, err := json.Marshal(ev)
-			if err != nil {
-				continue
-			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-				return
-			}
-			flusher.Flush()
-		}
-	}
 }
 
 // defaultRemote returns the name of the remote to fetch from. See
@@ -509,7 +322,10 @@ func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	name := parent + "-" + leaf
 	wtPath := filepath.Join(worktreesRoot, parent, leaf)
 	if _, err := os.Stat(wtPath); err == nil {
-		writeJSON(w, http.StatusOK, map[string]string{"url": "/worktrees/" + name + "/", "path": wtPath})
+		writeJSON(w, http.StatusOK, map[string]string{
+			"url":  webURL + "/worktrees/" + name + "/",
+			"path": wtPath,
+		})
 		return
 	}
 	// Slugs flatten two path segments, so distinct paths can collide.
@@ -578,7 +394,10 @@ func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"url": "/worktrees/" + name + "/", "path": wtPath})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"url":  webURL + "/worktrees/" + name + "/",
+		"path": wtPath,
+	})
 }
 
 // handleWorktreeRemove tears down a managed worktree: kills its agent
@@ -732,80 +551,7 @@ func worktreeLeaf(branch string) string {
 	return strings.TrimLeft(b.String(), ".")
 }
 
-// allowedPaneKeys is the whitelist for /api/pane/input's `key` field.
-// Anything not on this list is rejected so the endpoint can't be
-// abused to fire off arbitrary key sequences (Ctrl-C, M-x, etc.)
-// from a compromised browser session — `text` is the documented way
-// to send freeform input. The set is small on purpose: extend it only
-// when there's a concrete UI need.
-var allowedPaneKeys = map[string]bool{
-	"Left":   true,
-	"Up":     true,
-	"Down":   true,
-	"Right":  true,
-	"Escape": true,
-	"Enter":  true,
-	// Ctrl-T collapses or expands Pi's thinking blocks.
-	"C-t": true,
-}
-
-type paneInputRequest struct {
-	PaneID string `json:"paneID"`
-	Key    string `json:"key,omitempty"`
-	Text   string `json:"text,omitempty"`
-}
-
-// handlePaneInput sends a single key (`key`, one of allowedPaneKeys)
-// or a freeform message followed by Enter (`text`) to a pane. It's the back-end for the
-// stream page's footer toolbar so the reviewer can drive the agent's
-// TUI session — answer follow-up prompts, scroll history, kick off a
-// planning session — without leaving the browser.
-func handlePaneInput(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req paneInputRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.PaneID == "" {
-		http.Error(w, "paneID required", http.StatusBadRequest)
-		return
-	}
-	ctx := r.Context()
-	switch {
-	case req.Key != "":
-		if !allowedPaneKeys[req.Key] {
-			http.Error(w, "unsupported key", http.StatusBadRequest)
-			return
-		}
-		if err := sendPaneKey(ctx, req.PaneID, req.Key); err != nil {
-			writeJSONError(w, http.StatusBadGateway, "send key: "+err.Error(), nil)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"sent": req.Key})
-	case req.Text != "":
-		if err := sendToPane(ctx, req.PaneID, req.Text); err != nil {
-			writeJSONError(w, http.StatusBadGateway, "paste: "+err.Error(), nil)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"sent": "text"})
-	default:
-		http.Error(w, "key or text required", http.StatusBadRequest)
-	}
-}
-
-type paneResizeRequest struct {
-	PaneID       string `json:"paneID"`
-	Columns      int    `json:"columns"`
-	Rows         int    `json:"rows"`
-	CellWidthPx  int    `json:"cellWidthPx,omitempty"`
-	CellHeightPx int    `json:"cellHeightPx,omitempty"`
-}
-
-// Limits for /api/pane/resize. Pi needs some columns to draw its UI,
+// Limits for ResizePane. Pi needs some columns to draw its UI,
 // and a size much larger than any screen is a client bug.
 const (
 	minPaneColumns = 20
@@ -815,56 +561,10 @@ const (
 	maxCellPx      = 1000
 )
 
-// handlePaneResize sets a pane's terminal to the size that fits the
-// browser that shows it, as the Rex iOS app does for its screen. The
-// stream page calls it when it opens, when it becomes visible again,
-// and when the device turns. The agent then draws its output for that
-// width. The last client to resize the pane sets its size.
-func handlePaneResize(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req paneResizeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.PaneID == "" {
-		http.Error(w, "paneID required", http.StatusBadRequest)
-		return
-	}
-	if req.Columns <= 0 || req.Rows <= 0 {
-		http.Error(w, "columns and rows must be positive", http.StatusBadRequest)
-		return
-	}
-	ctx := r.Context()
-	if _, status, msg := webdiffSessionForPane(ctx, req.PaneID); status != 0 {
-		http.Error(w, msg, status)
-		return
-	}
-	size := rexTermSize{
-		Columns: min(max(req.Columns, minPaneColumns), maxPaneColumns),
-		Rows:    min(max(req.Rows, minPaneRows), maxPaneRows),
-	}
-	if req.CellWidthPx > 0 && req.CellWidthPx <= maxCellPx && req.CellHeightPx > 0 && req.CellHeightPx <= maxCellPx {
-		size.CellWidthPx, size.CellHeightPx = req.CellWidthPx, req.CellHeightPx
-	}
-	resized, err := resizePane(ctx, req.PaneID, size)
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, "resize: "+err.Error(), nil)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"resized": resized,
-		"columns": size.Columns,
-		"rows":    size.Rows,
-	})
-}
-
 // webdiffSessionForPane resolves the session that owns paneID and
 // verifies it's webdiff-managed. The `-wd` suffix is webdiff's marker;
-// arbitrary user sessions must not be reachable from a browser request.
+// arbitrary user sessions must not be reachable through the sandbox
+// service.
 // A non-zero status is an HTTP error code with a matching message.
 func webdiffSessionForPane(ctx context.Context, paneID string) (name string, status int, msg string) {
 	name, _, err := paneSession(ctx, paneID)
@@ -877,394 +577,6 @@ func webdiffSessionForPane(ctx context.Context, paneID string) (name string, sta
 	return name, 0, ""
 }
 
-// handlePaneHistoryURL archives the pane's current scrollback and returns
-// the /history/<id>.txt URL without killing the session. The restart popup
-// fetches this so it can show a copyable history link for the next session
-// *before* the user confirms the kill.
-func handlePaneHistoryURL(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		PaneID string `json:"paneID"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.PaneID == "" {
-		http.Error(w, "paneID required", http.StatusBadRequest)
-		return
-	}
-	ctx := r.Context()
-	name, status, msg := webdiffSessionForPane(ctx, req.PaneID)
-	if status != 0 {
-		http.Error(w, msg, status)
-		return
-	}
-	resp := struct {
-		HistoryURL string `json:"historyURL,omitempty"`
-	}{}
-	if histID := snapshotSessionHistory(ctx, name); histID != "" {
-		resp.HistoryURL = "/history/" + histID + ".txt"
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
-// handlePaneKill kills the webdiff-managed session that owns paneID.
-// Two routes use it, and only the client's next step differs:
-//   - /api/pane/restart: the stream page's "restart session" button. The
-//     client then goes to /agent<refURL>, which starts a fresh session
-//     with a clean scrollback.
-//   - /api/pane/stop: the stream page's "stop session" button. The client
-//     then goes to the home page.
-func handlePaneKill(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		PaneID string `json:"paneID"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.PaneID == "" {
-		http.Error(w, "paneID required", http.StatusBadRequest)
-		return
-	}
-	ctx := r.Context()
-	name, status, msg := webdiffSessionForPane(ctx, req.PaneID)
-	if status != 0 {
-		http.Error(w, msg, status)
-		return
-	}
-	// Archive the scrollback before we throw it away — the whole point of
-	// "restart" and "stop" are a clean slate, so this is the last chance
-	// to keep it.
-	histID := snapshotSessionHistory(ctx, name)
-	// A restart starts the new session at the size of the old one, so
-	// the new agent does not get a resize event immediately after it
-	// starts. If we cannot read the size, the new session gets the
-	// default size.
-	var size rexTermSize
-	if r.URL.Path == "/api/pane/restart" {
-		if s, err := sessionTermSize(ctx, name); err == nil {
-			size = s
-		} else {
-			log.Printf("restart %s: read terminal size: %v", name, err)
-		}
-	}
-	if err := killSession(ctx, name); err != nil {
-		writeJSONError(w, http.StatusBadGateway, "kill session: "+err.Error(), nil)
-		return
-	}
-	// Only after the kill succeeded: a failed kill leaves the session
-	// running, and clearing early would drop it off the home page while
-	// it's still alive.
-	clearSessionLive(name)
-	if size.Columns > 0 && size.Rows > 0 {
-		setRestartSize(name, size)
-	}
-	resp := struct {
-		HistoryURL string `json:"historyURL,omitempty"`
-	}{}
-	if histID != "" {
-		resp.HistoryURL = "/history/" + histID + ".txt"
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
-func handleCommentsSend(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req sendRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if len(req.Comments) == 0 {
-		http.Error(w, "no comments to send", http.StatusBadRequest)
-		return
-	}
-
-	ctx := r.Context()
-	// req.Repo is the URL pathname the browser was viewing (e.g.
-	// "/repos/webdiff" or "/worktrees/webdiff-feat-x"). Translate it to
-	// the absolute filesystem path so the prompt names a location the
-	// agent can actually `cd` into. Fall back to the raw value if
-	// resolution fails — better a confusing prompt than no prompt.
-	repoPath := req.Repo
-	if ref, ok := resolveRepoRef(req.Repo); ok {
-		repoPath = ref.abs
-	}
-	prompt := formatPrompt(repoPath, req.Comments)
-
-	n := req.N
-	if n == 0 {
-		n = 1
-	}
-	if n < 1 || n > maxCheckoutSessions {
-		http.Error(w, "bad session number", http.StatusBadRequest)
-		return
-	}
-	// No agent id: sending comments only spawns when the session has
-	// died, and there's no reviewer choice attached to a send. That
-	// respawn gets the default agent.
-	pane, err := ensureAgentSession(ctx, repoPath, n, "", "")
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error(), nil)
-		return
-	}
-
-	if err := sendToPane(ctx, pane.ID, prompt); err != nil {
-		writeJSONError(w, http.StatusBadGateway, "send: "+err.Error(), nil)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"sent": len(req.Comments)})
-}
-
-// handlePaneStream serves a Server-Sent Events stream of snapshots of
-// paneID, a Rex block. The browser opens it after a
-// successful send so the reviewer can watch the agent's output without
-// switching to a terminal. There's no idle detection — the browser
-// closes the stream when the user clicks "stop" (or navigates away, which cancels
-// the request context). An idle pane emits nothing, so we send a
-// periodic SSE comment as a keepalive; without it a peer that vanished
-// without a FIN (suspended mobile browser, dropped VPN path) leaves the
-// connection established forever, since a stream with no writes never
-// notices the other end is gone.
-//
-// Each event's data is a JSON object: {"html": "..."} with the rendered
-// pane content, or {"error": "..."} if a capture failed (after which we
-// give up so EventSource doesn't auto-reconnect into the same error).
-func handlePaneStream(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	paneID := r.URL.Query().Get("paneID")
-	if paneID == "" {
-		http.Error(w, "paneID required", http.StatusBadRequest)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
-		return
-	}
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-cache")
-	// Some reverse proxies (and safeweb's middleware) buffer responses;
-	// this hint tells nginx-style proxies to pass bytes through.
-	h.Set("X-Accel-Buffering", "no")
-
-	ctx := r.Context()
-
-	send := func(payload any) bool {
-		data, err := json.Marshal(payload)
-		if err != nil {
-			return false
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
-	}
-
-	// We keep two kinds of state between captures:
-	//
-	//   lastRaw     — the raw capture bytes; used as a cheap equality
-	//                 short-circuit so an unchanged pane skips the
-	//                 terminal-to-html render entirely.
-	//   lastSent    — the per-line HTML the client already has, used
-	//                 to compute incremental deltas.
-	//
-	// On each change we render the full capture, split into lines, wrap
-	// each in <span class="line"> (the same shape wrapDiffLines uses
-	// for the diff body so the existing .term-container .line CSS
-	// lays the lines out vertically), then send the smallest delta
-	// that brings the client up to date:
-	//
-	//   • first capture / unalignable redraw → {reset: true, append: all}
-	//   • shifted history + new tail      → {drop: k, keep: n, append: tail}
-	//   • pure append                     → {drop: 0, keep: oldLen, append: tail}
-	//   • in-place tail redraw            → {drop: 0, keep: prefix, append: tail}
-	//
-	// The drop/append framing handles the common case (history fills
-	// up, oldest lines fall off the top while new ones append at the
-	// bottom) without ever having to retransmit the whole scrollback,
-	// which would be painful over mobile.
-	//
-	// Cadence is leading-edge throttled. The pane is "dirty" when it may
-	// have changed: Rex says so (its data stream carries output). A dirty
-	// pane is captured at once if at least streamEmitMinInterval has
-	// passed since the previous emit, and otherwise when it has. After
-	// an idle stretch the first new content goes out almost immediately;
-	// under sustained activity (the agent's spinners / typing) emits fire
-	// at a steady ~750 ms cadence so mobile clients don't pay for every
-	// cursor blink. An idle pane costs nothing.
-	//
-	// The capture includes the whole scrollback, so the reviewer sees
-	// all the output the agent has produced, not only the visible area.
-	const streamEmitMinInterval = 750 * time.Millisecond
-	sessionID, blockID, ok := parseRexPaneID(paneID)
-	if !ok {
-		send(map[string]string{"error": "not a Rex pane"})
-		return
-	}
-	changes, stop := rexc.watchBlock(sessionID, blockID)
-	defer stop()
-	// A slow safety poll, in case a change signal is lost while the
-	// data connection reconnects.
-	pollTicker := time.NewTicker(10 * time.Second)
-	defer pollTicker.Stop()
-	poll := pollTicker.C
-	var lastRaw string
-	var lastSent []string
-	var lastEmit time.Time
-	dirty := true
-	flush := time.NewTimer(time.Hour)
-	flush.Stop()
-	defer flush.Stop()
-	// attempt captures and emits if the pane is dirty and the throttle
-	// allows it. It returns false when the stream must end.
-	attempt := func() bool {
-		if !dirty {
-			return true
-		}
-		if wait := streamEmitMinInterval - time.Since(lastEmit); !lastEmit.IsZero() && wait > 0 {
-			flush.Reset(wait)
-			return true
-		}
-		dirty = false
-		out, err := capturePane(ctx, paneID)
-		if err != nil {
-			send(map[string]string{"error": err.Error()})
-			return false
-		}
-		if out == lastRaw {
-			return true
-		}
-		lastRaw = out
-		screen, _ := terminal.NewScreen()
-		screen.Write([]byte(out))
-		rendered := strings.TrimRight(screen.AsHTML(), "\n")
-		// Claude Code (and tools like ripgrep with --hyperlink-format)
-		// emit OSC 8 hyperlinks for file paths, which terminal-to-html
-		// renders as `<a href="file:///…">`. The browser is on a
-		// different host to the sandbox so those URLs are dead; rewrite
-		// any whose target lives under a known repo/worktree to /file/…
-		// instead. Out-of-scope paths are left alone — no worse than
-		// today, and the user can still copy the absolute path out.
-		rendered = rewriteFileHrefs(rendered)
-		var pending []string
-		if rendered != "" {
-			for _, line := range strings.Split(rendered, "\n") {
-				pending = append(pending, `<span class="line">`+line+`</span>`)
-			}
-		}
-		if lastSent == nil {
-			if !send(map[string]any{"reset": true, "append": pending}) {
-				return false
-			}
-		} else {
-			drop, keep, appendLines := streamDelta(lastSent, pending)
-			if drop != 0 || keep != len(lastSent) || len(appendLines) != 0 {
-				if !send(map[string]any{"drop": drop, "keep": keep, "append": appendLines}) {
-					return false
-				}
-			}
-		}
-		if pending == nil {
-			pending = []string{}
-		}
-		lastSent = pending
-		lastEmit = time.Now()
-		return true
-	}
-
-	if !attempt() {
-		return
-	}
-	// With ?repo=, the stream also sends {"meta": html} when the branch
-	// or the stats of that checkout change, so the stream page heading
-	// stays current without more requests. The repostats cache sends
-	// the change signal, so this does not run git. The first meta goes
-	// at once, so a reconnect after a hidden tab gets current stats.
-	// A change of the pull request of the branch also sends the meta.
-	var metaChanged, prChanged <-chan struct{}
-	var lastMeta string
-	var metaRef repoRef
-	sendMeta := func() bool {
-		target, ok, changed := statsManager.Watch(repostats.Kind(metaRef.kind), metaRef.name)
-		metaChanged = changed
-		prChanged = prChanges()
-		if !ok || target.Branch == "" {
-			return true
-		}
-		var pr *prs.PR
-		if prTracker != nil {
-			pr = prTracker.LookupOne(ctx, targetPRQuery(target))
-		}
-		meta := headMetaHTML(target.Branch, pr, summaryHTML(target.AllChanges))
-		if meta == lastMeta {
-			return true
-		}
-		lastMeta = meta
-		return send(map[string]string{"meta": meta})
-	}
-	if ref, ok := resolveRepoRef(r.URL.Query().Get("repo")); ok && statsManager != nil {
-		metaRef = ref
-		if !sendMeta() {
-			return
-		}
-	}
-	// 30s matches handleTurnEvents. The write itself only errors once
-	// TCP gives up on retransmits, but each keepalive restarts that
-	// clock, so a dead peer is reaped within minutes rather than never.
-	keepalive := time.NewTicker(30 * time.Second)
-	defer keepalive.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-keepalive.C:
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
-			continue
-		case <-metaChanged:
-			if !sendMeta() {
-				return
-			}
-			continue
-		case <-prChanged:
-			if !sendMeta() {
-				return
-			}
-			continue
-		case <-changes:
-			dirty = true
-		case <-poll:
-			dirty = true
-		case <-flush.C:
-		}
-		if !attempt() {
-			return
-		}
-	}
-}
-
 // streamDelta finds a drop+keep+append patch that turns the client's
 // last-known buffer (`old`) into `new`:
 //
@@ -1274,7 +586,7 @@ func handlePaneStream(w http.ResponseWriter, r *http.Request) {
 // Pi. Pi keeps a live footer at the bottom and inserts completed output just
 // above it, so the old buffer is not a prefix of the new one even though most
 // of its rows are unchanged. Keeping the longest old suffix that matches the
-// new prefix lets the browser retain those DOM nodes and its scroll anchor;
+// new prefix lets wdd and the clients keep those rows and the scroll anchor;
 // only the live tail is replaced.
 //
 // The scan is O(N²) worst case, but normal candidates fail on their first row
@@ -1351,62 +663,6 @@ func ensureAgentSession(ctx context.Context, repoPath string, n int, agentID, pi
 	return pane, nil
 }
 
-// handleStartSession ensures an agent session of the ref exists, then
-// 303-redirects to /stream<refUrl>. Mounted at /agent/
-// as a prefix handler so the URL suffix is the ref's diff URL path
-// (/repos/<name>/ or /worktrees/<name>/), mirroring /stream/. The
-// diff page's agent header button uses this so a single button works
-// whether the session is already running (fast lookup) or needs to
-// be spawned (~5 s for the bash → agent exec to settle).
-//
-// `?agent=<id>` picks which agent to spawn, and is echoed onto the
-// redirect so a reload of the stream page still shows which one is
-// running.
-//
-// `?n=<n>` selects session n of the ref (see agent_sessions.go), and
-// `?new=1` starts a session with the lowest number that is not running.
-// Without either, the handler uses session 1. `?resume=<id>` uses the
-// number of the archived session.
-func handleStartSession(w http.ResponseWriter, r *http.Request) {
-	repoURL := strings.TrimPrefix(r.URL.Path, "/agent")
-	ref, ok := resolveRepoRef(repoURL)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	q := r.URL.Query()
-	agentID := q.Get("agent")
-	n, ok := sessionNumberParam(q)
-	if !ok {
-		http.Error(w, "bad session number", http.StatusBadRequest)
-		return
-	}
-	var piSession string
-	if histID := q.Get("resume"); histID != "" {
-		var status int
-		var msg string
-		piSession, n, status, msg = resumablePiSession(histID, ref)
-		if status != 0 {
-			http.Error(w, msg, status)
-			return
-		}
-		agentID = piAgentName
-	} else if q.Get("new") != "" {
-		free, release, err := reserveFreeSession(r.Context(), ref.abs)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		defer release()
-		n = free
-	}
-	if _, err := ensureAgentSession(r.Context(), ref.abs, n, agentID, piSession); err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	http.Redirect(w, r, "/stream"+ref.url+sessionQuery(n, agentID), http.StatusSeeOther)
-}
-
 // resumablePiSession returns the Pi session recorded for the history
 // instance histID, which must belong to ref, and the number of the
 // session that it ran in. A non-zero status is an HTTP error code with
@@ -1426,19 +682,6 @@ func resumablePiSession(histID string, ref repoRef) (piSession string, n, status
 		return "", 0, http.StatusBadRequest, "history entry belongs to another repo"
 	}
 	return m.PiSession, sessionNumber(m.Session), 0, ""
-}
-
-// repoStreamPane returns the pane id, session label and running agent
-// id for session n of the repo if it already exists. Returns
-// zero values when the session hasn't been spawned yet (the diff page
-// hides the stream link in that case — readers don't need a "stream"
-// link before there's anything to stream).
-func repoStreamPane(ctx context.Context, repoPath string, n int) (paneID, label, agentID string) {
-	name := checkoutSessionName(repoPath, n)
-	if s, ok := rexc.sessionByLabel(name); ok {
-		return rexPaneID(s.ID, s.Agent), name, agentFromLabel(s.AgentLabel)
-	}
-	return "", "", ""
 }
 
 // repoSessionName derives the name of session 1 of a repo path (see
@@ -1514,153 +757,4 @@ func sortSessionPanes(panes []SessionPane) {
 		}
 		return panes[i].Index < panes[j].Index
 	})
-}
-
-// formatPrompt turns the per-comment tuples into a single multiline
-// prompt the agent TUI will see as one paste.
-func formatPrompt(repo string, comments []Comment) string {
-	var b strings.Builder
-	if repo != "" {
-		fmt.Fprintf(&b, "Review comments from webdiff for %s.\n\n", repo)
-	} else {
-		b.WriteString("Review comments from webdiff.\n\n")
-	}
-	for _, c := range comments {
-		// Three scopes encoded by which fields are populated:
-		//   - File=="" → review-level (the whole change)
-		//   - File!="" but no line numbers → file-level
-		//   - File!="" with NewLine/OldLine → line-level (existing
-		//     behaviour)
-		var loc string
-		switch {
-		case c.File == "":
-			loc = "(overall review)"
-		case c.NewLine != "":
-			loc = fmt.Sprintf("%s:%s", c.File, c.NewLine)
-		case c.OldLine != "":
-			loc = fmt.Sprintf("%s (removed line %s)", c.File, c.OldLine)
-		default:
-			loc = fmt.Sprintf("%s (whole file)", c.File)
-		}
-		text := strings.TrimSpace(c.Text)
-		if text == "" {
-			continue
-		}
-		// Indent multi-line comment bodies under the bullet so the
-		// list shape stays readable at the receiving end.
-		text = strings.ReplaceAll(text, "\n", "\n  ")
-		if c.Author != "" {
-			loc += " (from " + c.Author + ")"
-		}
-		fmt.Fprintf(&b, "- %s — %s\n", loc, text)
-	}
-	return strings.TrimRight(b.String(), "\n")
-}
-
-// fileHrefRE matches the `href="file://…"` attributes that
-// terminal-to-html emits when the agent prints an OSC 8 hyperlink. The
-// path is captured raw and HTML-decoded inside the rewriter — file
-// paths rarely contain HTML-special characters, but `&` in a filename
-// would arrive as `&amp;` and round-tripping cleanly is cheap.
-var fileHrefRE = regexp.MustCompile(`href="file://([^"]*)"`)
-
-// rewriteFileHrefs walks every `href="file://…"` in `s` and, for those
-// whose target lives under a webdiff-managed repo or worktree, rewrites
-// the href to point at /file/<kind>/<name>/<rest>. The browser sits on
-// a different machine to the sandbox, so the original file:// URLs are
-// broken; pointing them at the file viewer turns each into a working
-// click-through into the source. Anything outside rootDir / worktreesRoot
-// is left as-is so the user can still see and copy the path.
-func rewriteFileHrefs(s string) string {
-	if !strings.Contains(s, `href="file://`) {
-		return s
-	}
-	return fileHrefRE.ReplaceAllStringFunc(s, func(match string) string {
-		sub := fileHrefRE.FindStringSubmatch(match)
-		if len(sub) != 2 {
-			return match
-		}
-		// Reverse the HTML escape buildkite applied to the URL, then
-		// parse so url.Path is properly percent-decoded and any
-		// trailing #fragment is split off.
-		raw := html.UnescapeString(sub[1])
-		u, err := url.Parse("file://" + raw)
-		if err != nil || u.Path == "" {
-			return match
-		}
-		mapped := mapFilePathToWebdiff(u.Path, u.Fragment)
-		if mapped == "" {
-			return match
-		}
-		return `href="` + html.EscapeString(mapped) + `"`
-	})
-}
-
-// mapFilePathToWebdiff turns an absolute filesystem path into the /file
-// URL that serves it, or returns "" if the path doesn't live under any
-// repo or worktree webdiff manages. Both rootDir and worktreesRoot are
-// resolved fresh each call rather than cached — they're set once at
-// startup and the cost is a couple of stat-free Clean calls per OSC 8
-// link, which is negligible at the SSE emit cadence.
-func mapFilePathToWebdiff(absPath, fragment string) string {
-	sep := string(filepath.Separator)
-	// worktreesRoot sits inside rootDir, so it has to be tried first —
-	// otherwise every worktree path matches the repos scope as the repo
-	// "wt". A worktree also spends two path segments (<repo>/<leaf>) on
-	// its identity where a repo spends one.
-	for _, scope := range []struct {
-		kind    string
-		root    string
-		nameLen int
-	}{
-		{"worktrees", worktreesRoot, 2},
-		{"repos", rootDir, 1},
-	} {
-		if scope.root == "" {
-			continue
-		}
-		rootAbs, err := filepath.Abs(scope.root)
-		if err != nil {
-			continue
-		}
-		rootAbs = filepath.Clean(rootAbs)
-		prefix := rootAbs + sep
-		if !strings.HasPrefix(absPath, prefix) {
-			continue
-		}
-		rest := strings.TrimPrefix(absPath, prefix)
-		parts := strings.SplitN(rest, sep, scope.nameLen+1)
-		if len(parts) < scope.nameLen {
-			continue
-		}
-		var bad bool
-		for _, p := range parts[:scope.nameLen] {
-			if p == "" || strings.HasPrefix(p, ".") {
-				bad = true
-			}
-		}
-		if bad {
-			continue
-		}
-		name := strings.Join(parts[:scope.nameLen], "-")
-		if scope.kind == "repos" && filepath.Join(rootAbs, name) == worktreesRoot {
-			continue
-		}
-		out := "/file/" + scope.kind + "/" + url.PathEscape(name) + "/"
-		if len(parts) > scope.nameLen && parts[scope.nameLen] != "" {
-			var encoded []string
-			for seg := range strings.SplitSeq(parts[scope.nameLen], sep) {
-				if seg == "" {
-					continue
-				}
-				encoded = append(encoded, url.PathEscape(seg))
-			}
-			out += strings.Join(encoded, "/")
-		}
-		if fragment != "" {
-			out += "#" + fragment
-		}
-		return out
-	}
-	return ""
 }

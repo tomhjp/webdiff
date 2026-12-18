@@ -13,11 +13,13 @@ import (
 )
 
 func TestParseConfig(t *testing.T) {
-	cfg, err := parseConfig("# sandbox\nhost slop\nweb http://slop.ts.net:8080/\nbrowser /Applications/Google Chrome.app/x\nrepo Tailscale/corp\nrepo tomhjp/*  # mine\n")
+	// web and browser were for the web UI of the sandbox. aix ignores
+	// them, so that an old config still works.
+	cfg, err := parseConfig("# sandbox\nhost slop\nweb http://slop.ts.net:8080/\nbrowser /Applications/Google Chrome.app/x\nhub https://wdd.example.ts.net/\nrepo Tailscale/corp\nrepo tomhjp/*  # mine\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.host != "slop" || cfg.web != "http://slop.ts.net:8080" || cfg.browser != "/Applications/Google Chrome.app/x" || strings.Join(cfg.repos, ",") != "tailscale/corp,tomhjp/*" {
+	if cfg.host != "slop" || cfg.hub != "https://wdd.example.ts.net" || strings.Join(cfg.repos, ",") != "tailscale/corp,tomhjp/*" {
 		t.Errorf("parseConfig = %+v", cfg)
 	}
 	if cfg, err := parseConfig("repo a/b"); err != nil || cfg.host != "" {
@@ -30,11 +32,7 @@ func TestParseConfig(t *testing.T) {
 		"repo */b",
 		"repo a/b c",
 		"url x",
-		"web https://x",
-		"web http://x/path",
-		"web http://u@x",
-		"web http://x?q",
-		"browser relative",
+		"hub https://a b",
 	} {
 		if _, err := parseConfig(bad); err == nil {
 			t.Errorf("parseConfig(%q): no error", bad)
@@ -54,26 +52,12 @@ func TestSandboxName(t *testing.T) {
 	if h, err := cfg.sshHost(); err != nil || h != "tom-llm-sandbox" {
 		t.Errorf("sshHost = %q, %v", h, err)
 	}
-	if w, err := cfg.webURL(); err != nil || w != "http://tom-llm-sandbox" {
-		t.Errorf("webURL = %q, %v", w, err)
-	}
 	// The config wins.
 	cfg = &config{
 		host: "slop",
-		web:  "http://100.64.0.1",
 	}
 	if h, _ := cfg.sshHost(); h != "slop" {
 		t.Errorf("sshHost = %q", h)
-	}
-	if w, _ := cfg.webURL(); w != "http://100.64.0.1" {
-		t.Errorf("webURL = %q", w)
-	}
-	// An ssh alias in the config, and the web UI from the service.
-	cfg = &config{
-		host: "slop",
-	}
-	if w, _ := cfg.webURL(); w != "http://tom-llm-sandbox" {
-		t.Errorf("webURL = %q", w)
 	}
 
 	for _, list := range []string{
@@ -332,39 +316,37 @@ func TestReview(t *testing.T) {
 	e := newTestEnv(t)
 	head := e.commit(t, "second")
 
-	// The web UI of the sandbox.
+	// The hub service of wdd.
 	comments := `[
-		{"id":"1","file":"","text":"overall"},
-		{"id":"2","file":"a","newLine":"1","text":"inline","author":"pi"},
-		{"id":"3","file":"a","newLine":"40","text":"not in the diff","outdated":true},
-		{"id":"4","file":"a","text":"   "}
+		{"id":"1","source":"COMMENT_SOURCE_USER","file":"","text":"overall"},
+		{"id":"2","source":"COMMENT_SOURCE_AGENT","file":"a","newLine":"1","text":"inline","author":"pi"},
+		{"id":"3","source":"COMMENT_SOURCE_USER","file":"a","newLine":"40","text":"not in the diff","outdated":true},
+		{"id":"4","source":"COMMENT_SOURCE_USER","file":"a","text":"   "}
 	]`
 	var deleted []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Path string   `json:"path"`
+			IDs  []string `json:"ids"`
+		}
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Connect-Protocol-Version") != "1" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Path != e.sandbox {
+			w.WriteHeader(400)
+			io.WriteString(w, `{"code":"invalid_argument","message":"bad"}`)
+			return
+		}
 		switch r.URL.Path {
-		case "/api/review/list":
-			if r.URL.Query().Get("path") != e.sandbox {
-				http.Error(w, `{"error":"unknown"}`, 404)
-				return
-			}
-			io.WriteString(w, `{"head":"`+head+`","comments":`+comments+`}`)
-		case "/api/review/delete":
-			var req struct {
-				Path string   `json:"path"`
-				IDs  []string `json:"ids"`
-			}
-			if r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Path != e.sandbox {
-				http.Error(w, "bad", 400)
-				return
-			}
+		case "/webdiff.hub.v1alpha1.HubService/ListComments":
+			io.WriteString(w, `{"ref":{"kind":"CHECKOUT_KIND_WORKTREE","name":"proj"},"headSha":"`+head+`","comments":`+comments+`}`)
+		case "/webdiff.hub.v1alpha1.HubService/DeleteComments":
 			deleted = req.IDs
-			io.WriteString(w, `{}`)
+			io.WriteString(w, `{"deleted":3}`)
 		default:
-			http.NotFound(w, r)
+			w.WriteHeader(404)
 		}
 	}))
 	defer srv.Close()
-	e.cfg.web = srv.URL
+	e.cfg.hub = srv.URL
 
 	// The fake gh answers from canned files and keeps the body of the
 	// POST.
@@ -405,7 +387,7 @@ esac
 	if strings.Contains(string(b), "event") {
 		t.Errorf("the review has an event: %s", b)
 	}
-	// aix deletes the posted comments on the sandbox.
+	// aix deletes the posted comments on wdd.
 	if strings.Join(deleted, ",") != "1,2,3" {
 		t.Errorf("deleted = %v", deleted)
 	}
@@ -417,72 +399,13 @@ esac
 	}
 }
 
-// With a hub in the config, aix review reads and deletes the comments
-// with the hub service of wdd.
-func TestReviewHub(t *testing.T) {
+// With no hub in the config, aix review has no comments to read.
+func TestReviewNoHub(t *testing.T) {
 	e := newTestEnv(t)
-	head := e.commit(t, "second")
-	var deleted []string
-	var calls []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls = append(calls, r.URL.Path)
-		var req struct {
-			Path string   `json:"path"`
-			IDs  []string `json:"ids"`
-		}
-		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" ||
-			r.Header.Get("Connect-Protocol-Version") != "1" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Path != e.sandbox {
-			w.WriteHeader(400)
-			io.WriteString(w, `{"code":"invalid_argument","message":"bad"}`)
-			return
-		}
-		switch r.URL.Path {
-		case "/webdiff.hub.v1alpha1.HubService/ListComments":
-			io.WriteString(w, `{"ref":{"kind":"CHECKOUT_KIND_WORKTREE","name":"proj"},"headSha":"`+head+`","comments":[
-				{"id":"u1","source":"COMMENT_SOURCE_USER","text":"overall"},
-				{"id":"a1","source":"COMMENT_SOURCE_AGENT","file":"a","newLine":"1","text":"inline","author":"pi"}
-			]}`)
-		case "/webdiff.hub.v1alpha1.HubService/DeleteComments":
-			deleted = req.IDs
-			io.WriteString(w, `{"deleted":2}`)
-		default:
-			w.WriteHeader(404)
-		}
-	}))
-	defer srv.Close()
-	e.cfg.hub = srv.URL
-	// The web UI of the sandbox must not get a request.
-	e.cfg.web = "http://127.0.0.1:1"
-
-	dir := t.TempDir()
-	write(t, filepath.Join(dir, "pull.json"), `{"number":7,"title":"Fix","state":"open","html_url":"https://github.com/owner/proj/pull/7","head":{"sha":"`+head+`"}}`)
-	write(t, filepath.Join(dir, "files.json"), `[{"filename":"a","patch":"@@ -1 +1 @@\n-1\n+second"}]`)
-	gh := filepath.Join(dir, "gh")
-	write(t, gh, `#!/bin/sh
-for a; do last="$a"; done
-case "$last" in
-*/reviews) cat > `+shellQuote(filepath.Join(dir, "posted.json"))+`; echo '{}' ;;
-*/files*) cat `+shellQuote(filepath.Join(dir, "files.json"))+` ;;
-*/pulls/7) cat `+shellQuote(filepath.Join(dir, "pull.json"))+` ;;
-*) echo "unexpected $last" >&2; exit 1 ;;
-esac
-`)
-	os.Chmod(gh, 0700)
-	setVar(t, &ghProgram, gh)
-
-	if err := cmdReview(e.cfg, []string{"owner/proj", e.sandbox, "7"}); err != nil {
-		t.Fatal(err)
-	}
-	var posted review
-	b, _ := os.ReadFile(filepath.Join(dir, "posted.json"))
-	if err := json.Unmarshal(b, &posted); err != nil {
-		t.Fatal(err)
-	}
-	if posted.CommitID != head || len(posted.Comments) != 1 || posted.Body != "overall" {
-		t.Errorf("posted = %+v", posted)
-	}
-	if strings.Join(deleted, ",") != "u1,a1" {
-		t.Errorf("deleted = %v (calls %v)", deleted, calls)
+	e.commit(t, "second")
+	e.cfg.hub = ""
+	if err := cmdReview(e.cfg, []string{"owner/proj", e.sandbox, "7"}); err == nil || !strings.Contains(err.Error(), "no hub") {
+		t.Errorf("review with no hub: %v", err)
 	}
 }
 

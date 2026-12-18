@@ -333,36 +333,28 @@ func TestListHistoryNewestFirst(t *testing.T) {
 	}
 }
 
-// The stream page's "session history" button opens the list filtered to
-// one repo or worktree. A kind that is not a ref kind shows everything.
-func TestHistoryListFilter(t *testing.T) {
+// TestHistoryText checks the history route of the agent API: only the
+// text of an entry, with the escape sequences interpreted.
+func TestHistoryText(t *testing.T) {
 	historyRoot = t.TempDir()
-	writeLegacyMeta(t, historyID(1000, "foo-wd"), "foo-wd", 1000)
-	writeLegacyMeta(t, historyID(2000, "bar-wd"), "bar-wd", 2000)
-	for _, tc := range []struct {
-		query string
-		want  []string
-		skip  []string
-	}{
-		{"", []string{"foo-wd", "bar-wd"}, nil},
-		{"?kind=repos&name=foo-wd", []string{"foo-wd"}, []string{"bar-wd"}},
-		{"?kind=worktrees&name=foo-wd", nil, []string{"foo-wd", "bar-wd"}},
-		{"?kind=bogus&name=foo-wd", []string{"foo-wd", "bar-wd"}, nil},
+	id := historyID(1000, "foo-wd")
+	writeLegacyMeta(t, id, "foo-wd", 1000)
+	if err := os.WriteFile(filepath.Join(historyRoot, id+".ansi"), []byte("\x1b[1mbold\x1b[0m & <tag>\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{
+		"/history/" + id + ".txt": http.StatusOK,
+		"/history/" + id:          http.StatusNotFound,
+		"/history/":               http.StatusNotFound,
+		"/history/bad.txt":        http.StatusNotFound,
 	} {
-		t.Run(tc.query, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			handleHistory(w, httptest.NewRequest(http.MethodGet, "/history/"+tc.query, nil))
-			body := w.Body.String()
-			for _, s := range tc.want {
-				if !strings.Contains(body, `<span class="dir-parent">`+s+`</span>`) {
-					t.Errorf("missing %s", s)
-				}
-			}
-			for _, s := range tc.skip {
-				if strings.Contains(body, `<span class="dir-parent">`+s+`</span>`) {
-					t.Errorf("unexpected %s", s)
-				}
-			}
-		})
+		w := httptest.NewRecorder()
+		handleHistory(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != want {
+			t.Errorf("%s: %d, want %d", path, w.Code, want)
+		}
+		if want == http.StatusOK && !strings.Contains(w.Body.String(), "\nbold & <tag>\n") {
+			t.Errorf("%s: %q", path, w.Body.String())
+		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -15,8 +14,8 @@ import (
 )
 
 // reviewComment is a review comment of a checkout, from ListComments of
-// wdd, or from /api/review/list on the sandbox. Its text can come from
-// the sandbox, so aix shows all of it before the post.
+// wdd. Its text can come from the sandbox (the comments of agents), so
+// aix shows all of it before the post.
 type reviewComment struct {
 	ID string `json:"id"`
 	// File is "" for an overall comment. OldLine and NewLine are "",
@@ -78,21 +77,15 @@ func cmdReview(cfg *config, args []string) error {
 		}
 	}
 	var list struct {
-		Head     string          `json:"head"`
 		HeadSHA  string          `json:"headSha"`
 		Comments []reviewComment `json:"comments"`
 	}
-	if cfg.hub != "" {
-		// wdd has the drafts of the user and the comments of agents.
-		if err := hubAPI(cfg, "ListComments", map[string]any{"path": dir}, &list); err != nil {
-			return err
-		}
-		list.Head = list.HeadSHA
-	} else if err := sandboxAPI(cfg, "/api/review/list", url.Values{"path": {dir}}, nil, &list); err != nil {
+	// wdd has the drafts of the user and the comments of agents.
+	if err := hubAPI(cfg, "ListComments", map[string]any{"path": dir}, &list); err != nil {
 		return err
 	}
-	if !shaRE.MatchString(list.Head) {
-		return fmt.Errorf("the sandbox did not report HEAD of %s", dir)
+	if !shaRE.MatchString(list.HeadSHA) {
+		return fmt.Errorf("wdd did not report HEAD of %s", dir)
 	}
 	var comments []reviewComment
 	for _, c := range list.Comments {
@@ -106,7 +99,7 @@ func cmdReview(cfg *config, args []string) error {
 	if len(comments) > maxComments {
 		return fmt.Errorf("%s has %d review comments; the limit is %d", dir, len(comments), maxComments)
 	}
-	pull, err := findPull(repo, list.Head, pr)
+	pull, err := findPull(repo, list.HeadSHA, pr)
 	if err != nil {
 		return err
 	}
@@ -180,12 +173,7 @@ func cmdReview(cfg *config, args []string) error {
 		ids[i] = c.ID
 	}
 	var del struct{}
-	if cfg.hub != "" {
-		err = hubAPI(cfg, "DeleteComments", map[string]any{"path": dir, "ids": ids}, &del)
-	} else {
-		err = sandboxAPI(cfg, "/api/review/delete", nil, map[string]any{"path": dir, "ids": ids}, &del)
-	}
-	if err != nil {
+	if err := hubAPI(cfg, "DeleteComments", map[string]any{"path": dir, "ids": ids}, &del); err != nil {
 		text += "\nThe posted comments are still on the diff page: " + err.Error()
 	}
 	return done(map[string]any{

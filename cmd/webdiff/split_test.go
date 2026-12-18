@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -885,6 +886,36 @@ func TestAgentSocket(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.Contains(string(b), "=== a.txt") {
 		t.Errorf("review diff: %d %s", resp.StatusCode, b)
+	}
+	// The URLs in the replies are on the web UI of -web-url. A worktree
+	// that the agent API creates, it can also remove.
+	oldWebURL := webURL
+	webURL = "https://wdd.example.ts.net"
+	t.Cleanup(func() { webURL = oldWebURL })
+	post := func(path, body string) (int, map[string]string) {
+		t.Helper()
+		resp, err := c.Post("http://agent"+path, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]string
+		json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+	// A repo with no remote: the create fetches no main branch.
+	local := filepath.Join(rootDir, "local")
+	selectionGit(t, rootDir, "init", "-q", "-b", "main", local)
+	selectionGit(t, local, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "base")
+	code, out := post("/api/worktrees/create", `{"repo":"local","branch":"tomhjp/agent"}`)
+	if code != 200 || out["url"] != "https://wdd.example.ts.net/worktrees/local-tomhjp-agent/" {
+		t.Fatalf("worktree create: %d %v", code, out)
+	}
+	if code, _ := post("/api/worktrees/remove", `{"name":"local-tomhjp-agent"}`); code != http.StatusNoContent {
+		t.Fatalf("worktree remove: %d", code)
+	}
+	if _, err := os.Stat(out["path"]); !os.IsNotExist(err) {
+		t.Errorf("the worktree %s is still there: %v", out["path"], err)
 	}
 	// The agent API has no session or pane routes.
 	resp, err = c.Post("http://agent/api/pane/input", "application/json", strings.NewReader(`{}`))

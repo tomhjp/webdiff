@@ -195,26 +195,6 @@ func TestWorktreeLeaf(t *testing.T) {
 	}
 }
 
-func TestHomeBranchName(t *testing.T) {
-	oldPrefix := defaultBranchPrefix
-	defaultBranchPrefix = "tomhjp/"
-	t.Cleanup(func() { defaultBranchPrefix = oldPrefix })
-
-	cases := []struct {
-		branch string
-		want   string
-	}{
-		{"tomhjp/fix-x", "fix-x"},
-		{"other/fix-x", "other/fix-x"},
-		{"main", "main"},
-	}
-	for _, tc := range cases {
-		if got := homeBranchName(tc.branch); got != tc.want {
-			t.Errorf("homeBranchName(%q) = %q, want %q", tc.branch, got, tc.want)
-		}
-	}
-}
-
 func TestRepoSessionNameUsesSlug(t *testing.T) {
 	newWorktreeTestRoots(t)
 	// Two worktrees sharing a leaf must not share a session name.

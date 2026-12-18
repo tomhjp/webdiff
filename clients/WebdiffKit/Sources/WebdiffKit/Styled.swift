@@ -3,7 +3,7 @@ import WebdiffProto
 
 /// TerminalPalette maps the colors of styled runs to RGB. The colors 0
 /// to 15 are the theme. The default theme is the one of the web UI
-/// (cmd/webdiff/assets/style.css).
+/// (internal/wdd/web/assets/style.css).
 public struct TerminalPalette: Sendable, Equatable {
     /// ansi are the 16 theme colors, as 0xRRGGBB.
     public var ansi: [UInt32]

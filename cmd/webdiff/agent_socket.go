@@ -9,13 +9,13 @@ import (
 	"time"
 )
 
-// The agent API is the part of the API of today that the agents on the
-// sandbox use (the webdiff-review skill and ~/AGENTS.md): review
-// comments, worktree creation, and the history text. It is on a Unix
-// socket, so that it needs no network listener when the sandbox service
-// accepts only wdd (docs/split/README.md, S9). Only the user of the
-// sandbox can open the socket, and the agents run as that user, so the
-// socket gives them nothing that they do not have.
+// The agent API is the API that the agents on the sandbox use (the
+// webdiff-review skill and ~/AGENTS.md): review comments, worktree
+// create and remove, and the history text. It is on a Unix socket, so
+// that it needs no network listener (docs/split/README.md, S9). Only
+// the user of the sandbox can open the socket, and the agents run as
+// that user, so the socket gives them nothing that they do not have.
+// The URLs in the replies start with -web-url, the web UI of wdd.
 //
 //	curl --unix-socket ~/.cache/webdiff/agent.sock http://agent/api/review/diff?path=$PWD
 
@@ -27,6 +27,7 @@ func agentHandler() http.Handler {
 	mux.HandleFunc("/api/review/list", handleReviewList)
 	mux.HandleFunc("/api/review/delete", handleReviewDelete)
 	mux.HandleFunc("/api/worktrees/create", handleWorktreeCreate)
+	mux.HandleFunc("/api/worktrees/remove", handleWorktreeRemove)
 	mux.HandleFunc("/history/", handleHistory)
 	return mux
 }

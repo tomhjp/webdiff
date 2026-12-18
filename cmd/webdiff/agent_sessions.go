@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"html/template"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,7 +66,7 @@ func parseSessionName(name string) (primary string, n int, ok bool) {
 }
 
 // isWebdiffSession reports whether name is the name of a session that
-// webdiff manages. Requests from a browser can only change these
+// webdiff manages. Calls of the sandbox service can only change these
 // sessions.
 func isWebdiffSession(name string) bool {
 	_, _, ok := parseSessionName(name)
@@ -92,55 +90,6 @@ func sessionGroupKey(name string) string {
 		return primary
 	}
 	return name
-}
-
-// sessionNumberParam reads the "n" query parameter. It returns 1 if
-// there is no parameter, and ok=false if the value is not a session
-// number.
-func sessionNumberParam(q url.Values) (n int, ok bool) {
-	v := q.Get("n")
-	if v == "" {
-		return 1, true
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || n < 1 || n > maxCheckoutSessions {
-		return 0, false
-	}
-	return n, true
-}
-
-// sessionQuery returns the query string that selects session n and the
-// agent id agentID, for example "?n=2&agent=pi". Session 1 and the
-// default agent need no parameter. It returns "" if no parameter is
-// necessary.
-func sessionQuery(n int, agentID string) string {
-	v := url.Values{}
-	if n > 1 {
-		v.Set("n", strconv.Itoa(n))
-	}
-	if agentID != "" && agentID != agentName {
-		if _, ok := knownAgents[agentID]; ok {
-			v.Set("agent", agentID)
-		}
-	}
-	if len(v) == 0 {
-		return ""
-	}
-	return "?" + v.Encode()
-}
-
-// newAgentURL returns the /agent URL that starts a new agent session in
-// the checkout at refURL, with the lowest free session number. agentID
-// selects the agent; "" selects the default agent.
-func newAgentURL(refURL, agentID string) string {
-	v := url.Values{}
-	v.Set("new", "1")
-	if agentID != "" && agentID != agentName {
-		if _, ok := knownAgents[agentID]; ok {
-			v.Set("agent", agentID)
-		}
-	}
-	return "/agent" + refURL + "?" + v.Encode()
 }
 
 // sessionTag returns the text that tells session n apart from the other
@@ -179,51 +128,6 @@ func checkoutSessionNames(ctx context.Context, repoPath string) []string {
 		return sessionNumber(a) - sessionNumber(b)
 	})
 	return out
-}
-
-// checkoutSession is a running agent session of a checkout.
-type checkoutSession struct {
-	n     int
-	agent string // agent id, "" if not known
-}
-
-// liveCheckoutSessions returns the running agent sessions of the
-// checkout at repoPath, ordered by session number.
-func liveCheckoutSessions(ctx context.Context, repoPath string) []checkoutSession {
-	var out []checkoutSession
-	for _, name := range checkoutSessionNames(ctx, repoPath) {
-		n := sessionNumber(name)
-		// The session can stop after checkoutSessionNames.
-		paneID, _, agent := repoStreamPane(ctx, repoPath, n)
-		if paneID == "" {
-			continue
-		}
-		out = append(out, checkoutSession{
-			n:     n,
-			agent: agent,
-		})
-	}
-	return out
-}
-
-// writeOtherSessionLinks emits a link to the stream page of each
-// session in sessions, other than session current. The "more" menus of
-// the diff page and the stream page show these links. refURL is the URL
-// of the checkout. The label of a link is the same as the label of the
-// agent button on the diff page, for example "pi #2".
-func writeOtherSessionLinks(b *strings.Builder, refURL string, current int, sessions []checkoutSession) {
-	for _, s := range sessions {
-		if s.n == current {
-			continue
-		}
-		agent, _ := resolveAgent(s.agent)
-		label := agent
-		if tag := sessionTag(s.n); tag != "" {
-			label += " " + tag
-		}
-		fmt.Fprintf(b, `<a class="toggle other-session" href="%s" title="open agent session %d of this checkout">%s</a>`,
-			template.HTMLEscapeString("/stream"+refURL+sessionQuery(s.n, "")), s.n, template.HTMLEscapeString(label))
-	}
 }
 
 // sessionsStarting holds the names of the sessions that a request has

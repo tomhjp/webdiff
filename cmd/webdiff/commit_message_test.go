@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -135,35 +132,6 @@ func TestRewordHeadCommit(t *testing.T) {
 	}
 }
 
-func TestCommitWorkingTree(t *testing.T) {
-	repo, git, shas := newTestRepo(t)
-	if err := os.WriteFile(filepath.Join(repo, "new"), []byte("new\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "a"), []byte("changed\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	sha, err := commitWorkingTree(context.Background(), repo, "working\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := git("rev-parse", "HEAD"); got != sha {
-		t.Errorf("HEAD = %s, want %s", got, sha)
-	}
-	if got := git("rev-parse", "HEAD^"); got != shas[2] {
-		t.Errorf("parent = %s, want %s", got, shas[2])
-	}
-	if got := git("log", "-1", "--format=%B"); got != "working\n\nSigned-off-by: Test <test@example.com>" {
-		t.Errorf("message = %q", got)
-	}
-	if got := git("status", "--porcelain"); got != "" {
-		t.Errorf("status = %q, want clean", got)
-	}
-	if _, err := commitWorkingTree(context.Background(), repo, "nothing\n"); err == nil {
-		t.Errorf("commit of a clean working tree: no error")
-	}
-}
-
 func TestCleanCommitMessage(t *testing.T) {
 	tests := []struct {
 		in, want string
@@ -179,38 +147,5 @@ func TestCleanCommitMessage(t *testing.T) {
 	}
 	if _, err := cleanCommitMessage(" \n\t\n"); err == nil {
 		t.Errorf("empty message: no error")
-	}
-}
-
-func TestHandleCommitMessage(t *testing.T) {
-	repo, git, shas := newTestRepo(t)
-	oldRoot := rootDir
-	rootDir = filepath.Dir(repo)
-	t.Cleanup(func() { rootDir = oldRoot })
-	post := func(ctype, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, "/api/commits/message", strings.NewReader(body))
-		r.Header.Set("Content-Type", ctype)
-		w := httptest.NewRecorder()
-		handleCommitMessage(w, r)
-		return w
-	}
-	if w := post("text/plain", `{}`); w.Code != http.StatusUnsupportedMediaType {
-		t.Errorf("text/plain: status %d", w.Code)
-	}
-	w := post("application/json", `{"kind":"repos","name":"proj","commit":"`+shas[0]+`","message":"edited"}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", w.Code, w.Body)
-	}
-	var res struct {
-		Rewritten map[string]string `json:"rewritten"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || len(res.Rewritten) != 3 {
-		t.Fatalf("response %s: %v", w.Body, err)
-	}
-	if got := git("log", "-1", "--format=%B", res.Rewritten[shas[0]]); got != "edited" {
-		t.Errorf("message = %q", got)
-	}
-	if w := post("application/json", `{"kind":"repos","name":"proj","commit":"working","message":"x"}`); w.Code != http.StatusConflict {
-		t.Errorf("commit of a clean working tree: status %d", w.Code)
 	}
 }

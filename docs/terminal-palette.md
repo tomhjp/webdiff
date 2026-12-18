@@ -1,6 +1,6 @@
 # Terminal colour palette
 
-By default webdiff uses a built-in colour scheme. To match your terminal's actual palette:
+By default the web UI uses a built-in colour scheme. To match your terminal's actual palette, make the palette file that `wdd` reads (its `-palette` flag), then restart `wdd`:
 
 ```
 webdiff palette > ~/.config/webdiff/palette.css

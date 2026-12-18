@@ -1,7 +1,7 @@
 # Pull requests
 
 With `-maintner=<url>` (for example `-maintner=http://maintner.corp.ts.net`),
-webdiff shows the GitHub pull request of each branch next to the branch name:
+`wdd` shows the GitHub pull request of each branch next to the branch name:
 in the worktree groups on the home page, and in the heading of the diff and
 stream pages. The link has a green tick when the pull request is approved, and
 a yellow circle when it is not. It also says "draft", "merged" or "closed" when
@@ -18,10 +18,12 @@ each hour catches changes that the long poll missed. The stream page updates
 its heading when the pull request changes; the other pages show the value when
 they load.
 
-The GitHub repo of a checkout comes from the URL of its default remote.
+The GitHub repo of a checkout comes from the URL of its default remote, which
+the sandbox service tells. `wdd` checks it, and asks only the hosts of its own
+flags (D27 of [split/README.md](split/README.md)).
 
 For repos that maintner does not watch, or for all repos with no `-maintner`,
-webdiff polls git instead. The poll is adaptive: it asks about a repo each
+`wdd` polls git instead. The poll is adaptive: it asks about a repo each
 `-pr-poll` (default 15m; `0` turns the poll off) while one of its worktree
 branches has a commit from the last 3 hours, and else each `-pr-poll-idle`
 (default 24h). A branch that a page shows for the first time is looked up at

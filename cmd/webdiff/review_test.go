@@ -248,17 +248,6 @@ func TestWorktreeCreateFromPR(t *testing.T) {
 	}
 }
 
-func TestFormatPromptAuthor(t *testing.T) {
-	got := formatPrompt("/repos/x", []Comment{
-		{File: "a.go", NewLine: "3", Text: "mine"},
-		{File: "a.go", NewLine: "4", Text: "theirs", Author: "pi"},
-	})
-	want := "Review comments from webdiff for /repos/x.\n\n- a.go:3 — mine\n- a.go:4 (from pi) — theirs"
-	if got != want {
-		t.Errorf("formatPrompt = %q, want %q", got, want)
-	}
-}
-
 const testPatch = `@@ -1,4 +1,5 @@
  one
 -two
@@ -291,77 +280,5 @@ func TestWriteNumberedDiff(t *testing.T) {
 		"   22    23   c\n"
 	if b.String() != want {
 		t.Errorf("got\n%s\nwant\n%s", b.String(), want)
-	}
-}
-
-// The diff page keeps the comments of the user on the sandbox, with
-// the comments of agents.
-func TestReviewSave(t *testing.T) {
-	_, wt := renameTestWorktree(t)
-	oldReview := reviewRoot
-	reviewRoot = t.TempDir()
-	t.Cleanup(func() { reviewRoot = oldReview })
-	repo := "/worktrees/repo-source"
-	head := selectionGit(t, wt, "rev-parse", "HEAD")
-
-	save := func(body map[string]any) (int, reviewComment) {
-		t.Helper()
-		body["repo"] = repo
-		code, res := reviewRequest(t, handleReviewSave, http.MethodPost, "/api/review/save", body)
-		var c reviewComment
-		if b, err := json.Marshal(res["comment"]); err == nil {
-			json.Unmarshal(b, &c)
-		}
-		return code, c
-	}
-	code, mine := save(map[string]any{"file": "a.go", "newLine": "3-4", "text": " mine "})
-	if code != http.StatusOK || mine.ID == "" || mine.Text != "mine" || mine.Author != "" || mine.Head != head || mine.NewLine != "3-4" {
-		t.Fatalf("add: %d %+v", code, mine)
-	}
-	if code, c := save(map[string]any{"id": mine.ID, "text": "changed", "file": "other.go"}); code != http.StatusOK || c.Text != "changed" || c.File != "a.go" {
-		t.Errorf("change: %d %+v", code, c)
-	}
-	for _, bad := range []map[string]any{
-		{"text": "  "},
-		{"text": "x", "newLine": "a-b"},
-		{"id": "nope", "text": "x"},
-	} {
-		if code, _ := save(bad); code == http.StatusOK {
-			t.Errorf("save %v: no error", bad)
-		}
-	}
-
-	// An agent adds a comment. A change makes it a comment of the user.
-	code, res := reviewRequest(t, handleReviewAdd, http.MethodPost, "/api/review/add", map[string]any{
-		"repo":     repo,
-		"author":   "pi",
-		"comments": []map[string]any{{"text": "agent"}},
-	})
-	if code != http.StatusOK {
-		t.Fatalf("add agent comment: %d %v", code, res)
-	}
-	agentID := res["ids"].([]any)[0].(string)
-	if got := listReview(t, repo); len(got) != 2 || got[0].Author != "" || got[1].Author != "pi" {
-		t.Errorf("list = %+v", got)
-	}
-
-	// Delete all deletes only the comments of agents.
-	reviewRequest(t, handleReviewAdd, http.MethodPost, "/api/review/add", map[string]any{
-		"repo":     repo,
-		"comments": []map[string]any{{"text": "another agent comment"}},
-	})
-	if code, c := save(map[string]any{"id": agentID, "text": "taken"}); code != http.StatusOK || c.Author != "" {
-		t.Errorf("change of an agent comment: %d %+v", code, c)
-	}
-	if code, _ := reviewRequest(t, handleReviewDelete, http.MethodPost, "/api/review/delete", map[string]any{"repo": repo, "all": true}); code != http.StatusOK {
-		t.Errorf("delete all: %d", code)
-	}
-	got := listReview(t, repo)
-	if len(got) != 2 || got[0].ID != mine.ID || got[1].ID != agentID {
-		t.Errorf("list after delete all = %+v", got)
-	}
-
-	if code, c := save(map[string]any{"text": "again"}); code != http.StatusOK || c.File != "" {
-		t.Fatalf("add overall: %d %+v", code, c)
 	}
 }

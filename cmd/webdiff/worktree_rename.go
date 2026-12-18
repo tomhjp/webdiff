@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html/template"
-	"io"
-	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,11 +13,6 @@ import (
 )
 
 var worktreeRenameMu sync.Mutex
-
-func writeWorktreeRenameButton(w io.Writer, name, dir string) {
-	fmt.Fprintf(w, `<button class="toggle" type="button" id="wt-rename-btn" data-name="%s" data-branch="%s" title="rename this worktree and branch">rename</button>`,
-		template.HTMLEscapeString(name), template.HTMLEscapeString(currentBranch(dir)))
-}
 
 func handleWorktreeRename(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -42,16 +34,11 @@ func handleWorktreeRename(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown worktree", http.StatusNotFound)
 		return
 	}
-	oldBranch := currentBranch(ref.abs)
 	newBranch := strings.TrimSpace(req.Branch)
 	path, status, err := renameWorktree(r.Context(), ref, newBranch)
 	if err != nil {
 		http.Error(w, err.Error(), status)
 		return
-	}
-	// The issues that the user wrote for the branch go with it.
-	if err := branchIssues.Rename(oldBranch, newBranch); err != nil {
-		log.Printf("rename branch issues: %v", err)
 	}
 	if statsManager != nil {
 		// The rename is complete. A discovery failure must not report it as failed.

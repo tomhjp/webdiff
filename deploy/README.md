@@ -1,25 +1,38 @@
 # Deploying webdiff
 
-Run as a user systemd unit listening on port 80 over tailscale.
+On the sandbox, webdiff is two user services (milestone 1 of
+[docs/split](../docs/split/README.md)):
+
+- `webdiff`: the sandbox service on `127.0.0.1:9419`, and the agent API on
+  `~/.cache/webdiff/agent.sock`. It runs in the code dir (the directory that
+  contains the repos).
+- `wdd`: the web UI and the hub service, with HTTPS from `tailscale cert` on
+  port 443 of the Tailscale IPs, and a redirect from port 80. Only the client
+  nodes of the config can connect. It also listens on `127.0.0.1:9420` for
+  `wdd ctl` on this host. It runs with `-insecure-same-node` until it moves to
+  its own workstation (milestone 2): see `docs/security.md`.
+
+Both binaries go to `~/.local/share/webdiff/bin`. `wdd` keeps its data in
+`~/.local/share/wdd`, and the sandbox service in `~/.cache/webdiff`.
+
+## Prerequisites
+
+Go, `jq`, Tailscale with MagicDNS and HTTPS certificates on the tailnet, sudo
+(for `setcap` and `loginctl enable-linger`), Rex, and delta with a git config
+that uses it (`core.pager = delta`) for the look of the diffs.
 
 ## First time setup
 
-Check out the repo and run:
-
 ```
-deploy/install.sh
+deploy/install.sh [code dir]
 ```
 
-Installs a user unit to `~/.config/systemd/user/webdiff.service`, enables linger,
-then enables and starts the service.
-
-By default it assumes you check out all repos into the same directory, including
-webdiff, but if you want to serve repos from a different folder, pass it as an
-arg:
-
-```
-deploy/install.sh ~/code
-```
+The first run writes the config, `~/.config/webdiff/env`, and stops. Set
+`WDD_CLIENTS` (the stable node IDs of the laptop and the phone, from
+`tailscale status --json`), and run it again. It builds both binaries, writes
+the units `~/.config/systemd/user/{webdiff,wdd}.service`, enables linger, and
+starts both services. The default code dir is the parent directory of this
+checkout.
 
 ## Updates
 
@@ -27,10 +40,11 @@ deploy/install.sh ~/code
 deploy/redeploy.sh
 ```
 
-## The split, for tests
+It builds both binaries from the checkout, writes the units again from the
+config, and restarts both services. Run it also after a change of the config.
 
-`deploy/split-dev.sh` runs the sandbox service and `wdd` of the split
-(`docs/split/README.md`) as two more user services, `webdiff-split-sandbox`
-and `webdiff-split-wdd`, next to the `webdiff` service. Run `install` one
-time, then `deploy` after each change. `status` shows the URLs, `logs` follows
-both logs, and `uninstall` removes the units.
+## Logs
+
+```
+journalctl --user -f -u webdiff -u wdd
+```

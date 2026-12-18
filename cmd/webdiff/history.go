@@ -5,13 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -434,29 +431,6 @@ func stoppedSessions(liveNames map[string]bool) []historyMeta {
 	return out
 }
 
-// handleHistoryForget drops one archive's sticky flag so it stops being
-// offered as a session to resume. The scrollback itself is kept — it stays
-// readable under /history/ — because "I'm done with this" isn't "destroy
-// the record of it".
-func handleHistoryForget(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		ID string `json:"id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if err := setHistoryLive(req.ID, false); err != nil {
-		http.Error(w, "unknown history entry", http.StatusNotFound)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 // listHistory reads every <id>.json under historyRoot and returns the
 // metadata sorted newest-first.
 func listHistory() []historyMeta {
@@ -491,30 +465,15 @@ func listHistory() []historyMeta {
 	return metas
 }
 
-// handleHistory serves the history list at /history/ and a single
-// archived session at /history/<id>. Mounted as a prefix handler.
+// handleHistory serves the agent API route /history/<id>.txt: the text
+// of a history entry, with no escape sequences.
 func handleHistory(w http.ResponseWriter, r *http.Request) {
-	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/history"), "/")
-	if id == "" {
-		q := r.URL.Query()
-		renderHistoryList(w, q.Get("kind"), q.Get("name"))
-		return
-	}
-	// A ".txt" suffix selects the agent-friendly plain-text rendering
-	// (ANSI stripped) instead of the styled HTML view.
-	plain := strings.HasSuffix(id, ".txt")
-	if plain {
-		id = strings.TrimSuffix(id, ".txt")
-	}
-	if !historyIDRE.MatchString(id) {
+	id, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/history/"), ".txt")
+	if !ok || !historyIDRE.MatchString(id) {
 		http.NotFound(w, r)
 		return
 	}
-	if plain {
-		renderHistoryText(w, id)
-		return
-	}
-	renderHistoryEntry(w, r.Context(), id)
+	renderHistoryText(w, id)
 }
 
 // renderHistoryText serves one archived session as plain text with the
@@ -558,137 +517,4 @@ func renderHistoryText(w http.ResponseWriter, id string) {
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte(out.String()))
-}
-
-// historyListURL is the /history/ listing for one repo or worktree. The
-// stream page's "session history" button links to it.
-func historyListURL(kind, name string) string {
-	return "/history/?" + url.Values{
-		"kind": {kind},
-		"name": {name},
-	}.Encode()
-}
-
-// renderHistoryList renders the newest-first listing. The chronological
-// anchor (start time) is the row's main label; the repo and branch the
-// session was on sit at the end of the row.
-//
-// When kind and name are set, the list shows only the sessions of that
-// repo or worktree. A worktree rename changes its name, so sessions from
-// before the rename are only in the full list.
-func renderHistoryList(w http.ResponseWriter, kind, name string) {
-	filtered := (kind == "repos" || kind == "worktrees") && name != ""
-	metas := listHistory()
-	if filtered {
-		metas = slices.DeleteFunc(metas, func(m historyMeta) bool {
-			return m.Kind != kind || m.Name != name
-		})
-	}
-
-	var body strings.Builder
-	body.WriteString(`<div class="page-heading"><div class="page-heading-row">`)
-	body.WriteString(`<span class="branch">session history</span>`)
-	if filtered {
-		fmt.Fprintf(&body, `<span class="head-meta"><span class="head-branch">%s</span></span>`,
-			template.HTMLEscapeString(name))
-	}
-	body.WriteString(`</div><div class="page-heading-row page-heading-row-scroll"><div class="header-buttons">`)
-	body.WriteString(`<a class="toggle" href="/">home</a>`)
-	if filtered {
-		body.WriteString(`<a class="toggle" href="/history/" title="sessions of all repos and worktrees">all sessions</a>`)
-	}
-	body.WriteString(`</div></div></div>`)
-
-	body.WriteString(`<div class="dir-list">`)
-	now := time.Now()
-	for _, m := range metas {
-		href := "/history/" + m.ID
-		when := time.Unix(m.Started, 0).Format("2006-01-02 15:04")
-		fmt.Fprintf(&body, `<a class="dir-row" href="%s"><span class="dir-name">%s</span>`,
-			template.HTMLEscapeString(href), template.HTMLEscapeString(when))
-		fmt.Fprintf(&body, `<span class="dir-stats">%s</span>`,
-			template.HTMLEscapeString(formatLastUsed(m.Updated, now)))
-		fmt.Fprintf(&body, `<span class="dir-parent">%s</span>`, template.HTMLEscapeString(m.Name))
-		fmt.Fprintf(&body, `<span class="dir-branch">%s</span>`, template.HTMLEscapeString(m.Branch))
-		body.WriteString(`</a>`)
-	}
-	body.WriteString(`</div>`)
-	if len(metas) == 0 {
-		body.WriteString(`<p class="empty">No session history yet.</p>`)
-	}
-	writePage(w, nil, body.String())
-}
-
-// renderHistoryEntry renders one archived session's scrollback, using
-// the same terminal-to-html → per-line span path the live stream view
-// uses so the existing .term-container CSS lays it out. Sticky archives
-// (see historyMeta.Live) also get resume / forget actions in the chrome.
-func renderHistoryEntry(w http.ResponseWriter, ctx context.Context, id string) {
-	b, err := os.ReadFile(filepath.Join(historyRoot, id+".json"))
-	if err != nil {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	var m historyMeta
-	if err := json.Unmarshal(b, &m); err != nil {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	ansi, err := readHistoryANSI(id)
-	if err != nil {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-
-	var body strings.Builder
-	body.WriteString(`<div class="page-heading"><div class="page-heading-row">`)
-	fmt.Fprintf(&body, `<span class="branch">%s</span>`, template.HTMLEscapeString(m.Name))
-	body.WriteString(`<span class="head-meta">`)
-	if m.Branch != "" {
-		fmt.Fprintf(&body, `<span class="head-branch">%s</span>`, template.HTMLEscapeString(m.Branch))
-	}
-	fmt.Fprintf(&body, `<span class="stats">%s</span>`,
-		template.HTMLEscapeString(time.Unix(m.Started, 0).Format("2006-01-02 15:04")))
-	body.WriteString(`</span></div>`)
-	body.WriteString(`<div class="page-heading-row page-heading-row-scroll"><div class="header-buttons">`)
-	body.WriteString(`<a class="toggle" href="/">home</a>`)
-	body.WriteString(`<a class="toggle" href="/history/">history</a>`)
-	// Resume and forget only make sense for an archive we still consider
-	// sticky, and only while its session isn't running again — a live
-	// session re-sets the flag on its next capture, so forget would
-	// silently undo itself and resume would spawn nothing new.
-	if m.Live && !sessionExists(ctx, m.Session) {
-		// Resume needs somewhere to start the agent: the ref has to still
-		// exist on disk, which it won't for a worktree that's been removed.
-		if m.Kind != "" {
-			if ref, ok := resolveRepoRef("/" + m.Kind + "/" + m.Name + "/"); ok && isGitRepo(ref.abs) && m.PiSession != "" {
-				// Pi continues the conversation from its session file, so
-				// there is no scrollback to paste.
-				fmt.Fprintf(&body, `<a class="toggle" id="history-continue-btn" href="%s" title="continue this pi conversation in a new session">resume</a>`,
-					template.HTMLEscapeString("/agent"+ref.url+"?"+url.Values{"resume": {m.ID}}.Encode()))
-			} else if ok && isGitRepo(ref.abs) {
-				fmt.Fprintf(&body, `<button class="toggle" type="button" id="history-resume-btn" data-agent-url="%s" data-history-url="%s" title="start a new %s session for this repo">resume</button>`,
-					template.HTMLEscapeString("/agent"+ref.url+sessionQuery(sessionNumber(m.Session), "")),
-					template.HTMLEscapeString("/history/"+m.ID+".txt"),
-					template.HTMLEscapeString(agentName))
-			}
-		}
-		fmt.Fprintf(&body, `<button class="toggle danger" type="button" id="history-forget-btn" data-id="%s" title="stop offering this session on the home page">forget</button>`,
-			template.HTMLEscapeString(m.ID))
-	}
-	body.WriteString(`</div></div></div>`)
-
-	screen, _ := terminal.NewScreen()
-	screen.Write(ansi)
-	rendered := rewriteFileHrefs(strings.TrimRight(screen.AsHTML(), "\n"))
-	body.WriteString(`<div class="term-container"><div class="term-inner">`)
-	if rendered != "" {
-		for _, line := range strings.Split(rendered, "\n") {
-			body.WriteString(`<span class="line">`)
-			body.WriteString(line)
-			body.WriteString(`</span>`)
-		}
-	}
-	body.WriteString(`</div></div>`)
-	writePage(w, nil, body.String())
 }

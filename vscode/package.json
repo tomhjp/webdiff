@@ -31,11 +31,6 @@
         "command": "aix.fetchFromGitHub",
         "title": "Copy Branch from GitHub",
         "category": "aix"
-      },
-      {
-        "command": "aix.browse",
-        "title": "Open webdiff in an Isolated Browser",
-        "category": "aix"
       }
     ],
     "menus": {

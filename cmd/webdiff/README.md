@@ -1,30 +1,30 @@
 # cmd/webdiff
 
-The `webdiff` binary. It runs on the sandbox, and has two parts in one
-`package main`:
+The `webdiff` binary. It runs on the sandbox, and has no web UI: `wdd`
+serves the web UI (`internal/wdd/web`, docs/split/README.md). It serves:
 
-- **The web UI of today**, on the Tailscale IPs of the sandbox. It goes away
-  when the clients have its features (docs/split/README.md, step 5).
-- **The sandbox service** of the split, for `wdd` only, and the agent API on a
-  Unix socket. These stay.
+- **The sandbox service**, for `wdd` only: on loopback
+  (`-sandbox-api-listen`) for a `wdd` on the same node, or on the Tailscale
+  IPs (`-sandbox-api-port`) for the `wdd` nodes of `-hub-nodes`.
+- **The agent API**, for the agents on the sandbox, on a Unix socket
+  (`-agent-socket`, default `~/.cache/webdiff/agent.sock`): review comments,
+  worktree create and remove, and the history text. `-web-url` is the URL of
+  the web UI of `wdd`, for the links in the replies.
 
-Both parts use the same core: the repos and worktrees under the code
-directory, the agent sessions in Rex, the history, and the agent
-review comments. Thus they are one package for now. Many core files also
-have the HTTP handlers of the web UI.
+Both use the same core: the repos and worktrees under the code directory,
+the agent sessions in Rex, the history, and the agent review comments.
 
 | Files | Part |
 |---|---|
 | `sandbox_api.go`, `sandbox_sessions.go`, `sandbox_more.go`, `sandbox_export.go` | Sandbox service (`SandboxService`, export repos, snapshots) |
 | `agent_socket.go` | Agent API on a Unix socket |
-| `split_test.go` | End-to-end tests of the sandbox service and `internal/wdd` |
-| `webdiff.go` | `main`, the flags, repo lookup (`repoRef`), and the web routes and pages |
-| `claude.go`, `agent_sessions.go`, `session_label.go`, `pi_session.go`, `rex.go`, `terminal.go` | Core: agent sessions (Rex), and their web handlers |
-| `history.go`, `review.go`, `commit_message.go`, `worktree_rename.go`, `file.go` | Core: history, review comments, commits, worktrees, files, and their web handlers |
-| `pull.go` | Core: the daily `git pull` of the repos |
-| `auth.go` | The owner check of the web UI, and the Tailscale IPs that the sandbox service uses |
-| `pr.go`, `issues.go` | Web UI: the badges and the issue lines of each branch (the tracker and the parser are in `internal/prs`) |
-| `palette.go`, `selection.go`, `assets/` | Web UI only |
+| `split_test.go`, `split_web_test.go` | End-to-end tests of the sandbox service, `internal/wdd`, and its web UI |
+| `webdiff.go` | `main`, the flags, repo lookup (`repoRef`), managed worktrees, and the canonical diff |
+| `claude.go`, `agent_sessions.go`, `session_label.go`, `pi_session.go`, `rex.go`, `terminal.go` | Agent sessions in Rex, and worktree create and remove |
+| `history.go`, `review.go`, `commit_message.go`, `worktree_rename.go`, `selection.go` | History, review comments, commits, worktree rename, and the selection of commits |
+| `pull.go` | The daily `git pull` of the repos |
+| `auth.go` | The Tailscale IPs of the node, for `-sandbox-api-port` |
+| `palette.go` | `webdiff palette`: the terminal palette for the web UI of `wdd` |
 
 Build: `go build -o webdiff ./cmd/webdiff` from the top of the repo, or
 `deploy/redeploy.sh`.

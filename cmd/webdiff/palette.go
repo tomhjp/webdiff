@@ -4,34 +4,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
-
-// palettePath is the per-user override file. webdiff reads it at startup
-// and inlines its contents after style.css so any :root custom-properties
-// it defines win over the embedded defaults.
-func palettePath() string {
-	if dir, err := os.UserConfigDir(); err == nil {
-		return filepath.Join(dir, "webdiff", "palette.css")
-	}
-	return ""
-}
-
-func loadPalette() string {
-	p := palettePath()
-	if p == "" {
-		return ""
-	}
-	b, err := os.ReadFile(p)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
 
 // runPalette interactively queries the controlling terminal for its
 // 16 ANSI colours, default foreground, and default background via OSC

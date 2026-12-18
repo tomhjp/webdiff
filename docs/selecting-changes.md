@@ -5,8 +5,9 @@ base with remote main (or local main when no remote main exists), oldest first,
 and then the working tree.
 A merge commit is one change relative to its first parent. Select any combination,
 then choose **apply**. **All** and **none** select or clear the complete list.
-All changes are selected by default. Picker choices are remembered in this browser
-for each repository or worktree separately. New commits start selected. Selections
+All changes are selected by default. `wdd` saves the picker choices for each
+repository or worktree separately, so all browsers and devices show the same
+choices (D13 of [split/README.md](split/README.md)). New commits start selected. Selections
 also stay in the page URL, including an explicitly empty selection; an explicit
 URL selection takes precedence over saved choices. The old diff `mode` parameter
 is no longer used.

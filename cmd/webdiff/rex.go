@@ -665,7 +665,7 @@ func rexIDTime(id string) int64 {
 }
 
 // rexPaneID joins a session and block id into the opaque pane id the
-// browser passes back. Rex block calls need both.
+// clients pass back. Rex block calls need both.
 func rexPaneID(sessionID, blockID string) string {
 	return sessionID + "/" + blockID
 }

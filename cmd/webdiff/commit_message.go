@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"mime"
-	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -17,75 +14,6 @@ import (
 // time. Edits come from a person, so one lock for all repos is
 // sufficient.
 var commitEditMu sync.Mutex
-
-// handleCommitMessage changes the message of a commit of the branch of
-// a checkout, or commits the working tree with a new message.
-//
-// The request is {"kind", "name", "commit", "message"}. commit is the
-// SHA of a commit that the diff page shows, or "working" for the
-// working tree. The response is {"rewritten": {old: new}}. It has an
-// entry for each commit that has a new SHA, and for "working" it has
-// the SHA of the new commit.
-func handleCommitMessage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed", nil)
-		return
-	}
-	// A JSON body makes a cross-site request send a CORS preflight
-	// request first, which this server does not accept.
-	if !isJSONRequest(r) {
-		writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json", nil)
-		return
-	}
-	var req struct {
-		Kind    string `json:"kind"`
-		Name    string `json:"name"`
-		Commit  string `json:"commit"`
-		Message string `json:"message"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad JSON: "+err.Error(), nil)
-		return
-	}
-	ref, ok := resolveRepoRef("/" + req.Kind + "/" + req.Name + "/")
-	if !ok || !isGitRepo(ref.abs) {
-		writeJSONError(w, http.StatusNotFound, "unknown repo", nil)
-		return
-	}
-	msg, err := cleanCommitMessage(req.Message)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error(), nil)
-		return
-	}
-
-	commitEditMu.Lock()
-	defer commitEditMu.Unlock()
-	var rewritten map[string]string
-	if req.Commit == "working" {
-		var sha string
-		sha, err = commitWorkingTree(r.Context(), ref.abs, msg)
-		if err == nil {
-			rewritten = map[string]string{
-				"working": sha,
-			}
-		}
-	} else {
-		rewritten, err = rewordCommit(r.Context(), ref.abs, req.Commit, msg)
-	}
-	if err != nil {
-		writeJSONError(w, http.StatusConflict, err.Error(), nil)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"rewritten": rewritten,
-	})
-}
-
-// isJSONRequest reports whether the body of r is JSON.
-func isJSONRequest(r *http.Request) bool {
-	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	return err == nil && mt == "application/json"
-}
 
 // cleanCommitMessage removes the blank lines at the start and end of
 // msg and the spaces at the ends of its lines, and adds a final
@@ -235,18 +163,4 @@ func rewordCommit(ctx context.Context, repo, sha, msg string) (map[string]string
 		}
 	}
 	return rewritten, nil
-}
-
-// commitWorkingTree commits all the changes in the working tree of
-// repo, including the files that are not tracked and not ignored, with
-// the message msg and a Signed-off-by trailer. It returns the SHA of
-// the new commit.
-func commitWorkingTree(ctx context.Context, repo, msg string) (string, error) {
-	if _, err := gitRun(ctx, repo, "", nil, "add", "-A"); err != nil {
-		return "", err
-	}
-	if _, err := gitRun(ctx, repo, msg, nil, "commit", "-q", "-s", "-F", "-"); err != nil {
-		return "", err
-	}
-	return gitRun(ctx, repo, "", nil, "rev-parse", "HEAD")
 }

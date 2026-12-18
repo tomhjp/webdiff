@@ -1,16 +1,16 @@
 // Command aix is the laptop side of webdiff. It does the actions that
 // need the credentials of the laptop: a push to GitHub, a fetch from
-// GitHub, and a review on GitHub. It also opens the web UI of the
-// sandbox in an isolated browser, and opens a checkout of the sandbox
-// in an editor or in a shell.
+// GitHub, and a review on GitHub. It also opens a checkout of the
+// sandbox in an editor or in a shell.
 //
-// The sandbox is not trusted (see docs/security.md). The diff page on
-// the sandbox shows aix commands, and the user copies a command to a
-// terminal on the laptop. Thus each argument can come from an attacker.
+// The sandbox is not trusted (see docs/security.md). The user types or
+// pastes an aix command, and its arguments can come from the sandbox
+// (for example a path that an agent wrote). Thus each argument can come
+// from an attacker.
 // aix obeys these rules:
 //
-//   - The sandbox and the GitHub repos come only from the config file
-//     on the laptop, or, with no host in the config, from the
+//   - The sandbox, wdd, and the GitHub repos come only from the config
+//     file on the laptop, or, with no host in the config, from the
 //     workstations service of corp. No argument, flag, or environment
 //     variable of aix can change them.
 //   - aix checks each argument against a strict pattern.
@@ -53,7 +53,6 @@ const usage = `usage: aix [-json] <command>
   aix push <owner/name> <branch> <dir> <sha>   push HEAD of <dir> on the sandbox to GitHub
   aix pull <owner/name> <branch> <dir>         copy a GitHub branch to <dir> on the sandbox
   aix review <owner/name> <dir> [<pr>]         post the comments of <dir> as a pending review
-  aix browse                                   open the web UI of the sandbox in an isolated browser
   aix open <zed|code> <path>[:<line>]          open a path of the sandbox in an editor
   aix ssh <dir>                                open a shell in <dir> on the sandbox
   aix info <dir>                               show the GitHub repo, branch, and HEAD of <dir>
@@ -61,9 +60,7 @@ const usage = `usage: aix [-json] <command>
 
 The config file is ~/.config/aix/config:
   host <ssh host of the sandbox>     (optional: else aix finds your LLM sandbox VM)
-  web <http://host[:port]>           (optional: the web UI of the sandbox)
-  browser <path>                     (optional: a Chromium-based browser for aix browse)
-  hub <https://host[:port]>          (optional: wdd; aix review then reads the comments there)
+  hub <https://host[:port]>          (wdd, which has the review comments; aix review needs it)
   repo <owner/name or owner/*>       (one line for each GitHub repo that aix can use)
 `
 
@@ -108,8 +105,6 @@ func run(args []string) error {
 		return cmdPull(cfg, args)
 	case "review":
 		return cmdReview(cfg, args)
-	case "browse":
-		return cmdBrowse(cfg, args)
 	case "open":
 		return cmdOpen(cfg, args)
 	case "ssh":
@@ -128,14 +123,9 @@ type config struct {
 	// host is the ssh destination of the sandbox, or "" to find it
 	// with the workstations service.
 	host string
-	// web is the base URL of the web UI of the sandbox, or "" for
-	// http://<the name of the sandbox>/.
-	web string
-	// browser is the path of a Chromium-based browser, or "".
-	browser string
-	// hub is the base URL of wdd, the trusted server of the split
-	// (docs/split/README.md), or "". With a hub, aix review reads the
-	// review comments from wdd, which has the drafts of the user.
+	// hub is the base URL of wdd, the trusted server
+	// (docs/split/README.md), or "". aix review reads the review
+	// comments from wdd, which has the drafts of the user.
 	hub string
 	// repos are the GitHub repos that aix can use, as "owner/name" or
 	// "owner/*", in lower case.
@@ -171,13 +161,17 @@ func parseConfig(s string) (*config, error) {
 		if line == "" {
 			continue
 		}
-		// The value is the rest of the line: a path of a browser can
-		// have spaces. The other values cannot.
+		// The value is the rest of the line. web and browser were
+		// for the web UI of the sandbox, which is gone: aix ignores
+		// them, and a path of a browser can have spaces.
 		k, v := line, ""
 		if i := strings.IndexAny(line, " \t"); i >= 0 {
 			k, v = line[:i], strings.TrimSpace(line[i:])
 		}
-		if v == "" || (k != "browser" && strings.ContainsAny(v, " \t")) {
+		if k == "web" || k == "browser" {
+			continue
+		}
+		if v == "" || strings.ContainsAny(v, " \t") {
 			return nil, fmt.Errorf("bad line %q", line)
 		}
 		switch k {
@@ -186,13 +180,6 @@ func parseConfig(s string) (*config, error) {
 				return nil, fmt.Errorf("bad host %q", v)
 			}
 			cfg.host = v
-		case "web":
-			u, err := url.Parse(v)
-			if err != nil || cfg.web != "" || u.Scheme != "http" || !webHostRE.MatchString(u.Host) ||
-				u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-				return nil, fmt.Errorf("bad web %q: use http://host or http://host:port", v)
-			}
-			cfg.web = "http://" + u.Host
 		case "hub":
 			u, err := url.Parse(v)
 			if err != nil || cfg.hub != "" || (u.Scheme != "https" && u.Scheme != "http") || !webHostRE.MatchString(u.Host) ||
@@ -200,11 +187,6 @@ func parseConfig(s string) (*config, error) {
 				return nil, fmt.Errorf("bad hub %q: use https://host or https://host:port", v)
 			}
 			cfg.hub = u.Scheme + "://" + u.Host
-		case "browser":
-			if cfg.browser != "" || !filepath.IsAbs(v) {
-				return nil, fmt.Errorf("bad browser %q: use an absolute path", v)
-			}
-			cfg.browser = v
 		case "repo":
 			owner, name, _ := strings.Cut(v, "/")
 			if !repoRE.MatchString(v) && !(repoRE.MatchString(owner+"/x") && name == "*") {
@@ -284,22 +266,6 @@ func (cfg *config) sshHost() (string, error) {
 		return cfg.host, nil
 	}
 	return cfg.sandboxName()
-}
-
-// webURL returns the base URL of the web UI of the sandbox, with no
-// slash at the end.
-func (cfg *config) webURL() (string, error) {
-	if cfg.web != "" {
-		return cfg.web, nil
-	}
-	name, err := cfg.sandboxName()
-	if err != nil && cfg.host != "" && webHostRE.MatchString(cfg.host) {
-		name, err = cfg.host, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return "http://" + name, nil
 }
 
 // checkRepo returns repo in lower case if it is a GitHub repo of the
@@ -489,50 +455,14 @@ func sshOutput(host, script string, max int64) ([]byte, error) {
 	return data, rerr
 }
 
-// sandboxHTTP is the HTTP client for the web UI of the sandbox. It does
-// not follow redirects: a redirect could send the request to a host
-// that only the laptop can reach.
-var sandboxHTTP = &http.Client{
+// hubHTTP is the HTTP client for wdd. It does not follow redirects: a
+// redirect could send the request to a host that only the laptop can
+// reach.
+var hubHTTP = &http.Client{
 	Timeout: 30 * time.Second,
 	CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	},
-}
-
-// sandboxAPI calls the API of the web UI of the sandbox. With a body,
-// it is a POST of JSON. It decodes the JSON response into out.
-func sandboxAPI(cfg *config, path string, q url.Values, body, out any) error {
-	base, err := cfg.webURL()
-	if err != nil {
-		return err
-	}
-	u := base + path + "?" + q.Encode()
-	var resp *http.Response
-	if body == nil {
-		resp, err = sandboxHTTP.Get(u)
-	} else {
-		b, merr := json.Marshal(body)
-		if merr != nil {
-			return merr
-		}
-		resp, err = sandboxHTTP.Post(u, "application/json", strings.NewReader(string(b)))
-	}
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusOK {
-		var e struct {
-			Error string `json:"error"`
-		}
-		json.Unmarshal(data, &e)
-		return fmt.Errorf("%s %s: %s %s", base, path, resp.Status, e.Error)
-	}
-	return json.Unmarshal(data, out)
 }
 
 // hubAPI calls a method of the hub service of wdd with the Connect
@@ -540,7 +470,7 @@ func sandboxAPI(cfg *config, path string, q url.Values, body, out any) error {
 // It decodes the response into out.
 func hubAPI(cfg *config, method string, body, out any) error {
 	if cfg.hub == "" {
-		return errors.New("no hub in the config")
+		return errors.New("no hub in the config: add the line hub https://<the MagicDNS name of wdd>")
 	}
 	b, err := json.Marshal(body)
 	if err != nil {
@@ -553,7 +483,7 @@ func hubAPI(cfg *config, method string, body, out any) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
-	resp, err := sandboxHTTP.Do(req)
+	resp, err := hubHTTP.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1002,7 +932,8 @@ func gitHubRepo(remote string) string {
 	return parts[len(parts)-2] + "/" + parts[len(parts)-1]
 }
 
-// cmdWhere shows the sandbox: its ssh host and its web UI.
+// cmdWhere shows the sandbox and wdd: the ssh host of the sandbox, and
+// the hub of the config (the web UI of wdd), or "".
 func cmdWhere(cfg *config, args []string) error {
 	if len(args) != 0 {
 		return errors.New("usage: aix where")
@@ -1011,14 +942,14 @@ func cmdWhere(cfg *config, args []string) error {
 	if err != nil {
 		return err
 	}
-	web, err := cfg.webURL()
-	if err != nil {
-		return err
+	hub := cfg.hub
+	if hub == "" {
+		hub = "(none in the config)"
 	}
 	return done(map[string]any{
 		"host": host,
-		"web":  web,
-	}, fmt.Sprintf("ssh host: %s\nweb:      %s/", host, web))
+		"hub":  cfg.hub,
+	}, fmt.Sprintf("ssh host: %s\nhub:      %s", host, hub))
 }
 
 // cmdOpen opens path on the sandbox in Zed or VS Code.

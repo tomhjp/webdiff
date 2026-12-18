@@ -1,8 +1,9 @@
 # Security model
 
 All changes to webdiff must obey these rules. Read this document before you
-change `cmd/aix`, `vscode/`, the `aix` commands that the pages show, or code
-that opens a network listener.
+change `cmd/aix`, `vscode/`, `internal/wdd` (and its web UI), the sandbox
+service, or code that opens a listener. The design and its milestones are in
+[split/README.md](split/README.md).
 
 ## The goal
 
@@ -15,41 +16,44 @@ without webdiff.
 
 ## Parts and trust
 
-- **The sandbox** is the VM where the agents run. On it are the `webdiff`
-  server, the repos and worktrees, and the agent sessions. Agents have full
+- **The sandbox** is the VM where the agents run. On it are the repos and
+  worktrees, the agent sessions in Rex, and the `webdiff` binary: the sandbox
+  service (for `wdd`) and the agent API (for the agents). Agents have full
   access to the user account on the sandbox. Thus an agent can change the
   repos, the git config, the shell startup files, and the `webdiff` binary.
-  Agents also redeploy the server. **The sandbox is not trusted.** Every byte
-  from the sandbox can come from an attacker. This includes HTML, JavaScript,
-  JSON, git objects and refs, file contents, ssh output, stderr, the text in a
-  terminal, and the text that a page copies to the clipboard.
-- **The laptop** is the computer of the user. On it are the browser, a
-  terminal, `aix`, the VS Code extension, and the editors. The laptop holds the credentials of the
-  user: the git credentials and the GitHub login, the ssh keys, and the
-  Tailscale identity of the laptop. **The laptop is trusted.**
-- **The tailnet** connects the two. Tailscale gives each connection the
-  identity of the node and of its user.
+  **The sandbox is not trusted.** Every byte from the sandbox can come from an
+  attacker. This includes git objects and refs, file contents, file names,
+  branch names, commit messages, terminal output, JSON, and stderr.
+- **`wdd`** is the trusted server. It gets facts from the sandbox service,
+  renders them, and serves the web UI and the hub service to the clients. It
+  keeps the review drafts and the other state of the user. It has no
+  credentials. It must run on a workstation that the sandbox does not control
+  (milestone 2). **Until then, `wdd` runs on the sandbox node**
+  (`-insecure-same-node`, milestone 1), and the sandbox can change all of it:
+  see [Milestone 1](#milestone-1-wdd-on-the-sandbox-node).
+- **The laptop and the phone** are the devices of the user. On the laptop are
+  the browser, a terminal, `aix`, the VS Code extension, and the editors. The
+  laptop holds the credentials of the user: the git credentials and the GitHub
+  login, the ssh keys, and the Tailscale identity of the laptop. **The laptop
+  is trusted.**
+- **The tailnet** connects them. Tailscale gives each connection the identity
+  of the node and of its user.
 
-## The design: the sandbox shows commands, the user runs them
+## The design
 
-webdiff does not try to make a web app safe when trusted and untrusted parts
-share a browser. No laptop program serves pages, proxies the sandbox, or
-handles a URL scheme for webdiff. There are these parts:
-
-1. **The web UI is on the sandbox, and it is not trusted.** You view it with
-   `aix browse`, in a browser that can reach only the sandbox (Rule 2). It
-   cannot do an action on the laptop. Where it offers an action, it shows an
-   `aix` command and a button that copies it.
-2. **`aix` is on the laptop, and it is trusted.** You paste the command in a
-   terminal. `aix` is small, so that you can read all of it: it is in
-   `cmd/aix`, and it uses only the Go standard library, `git`, `ssh`, and `gh`.
-3. **The VS Code extension is on the laptop, and it is trusted.** It is a UI
-   for `aix`. You start each action from the command palette, and `aix` does
-   it.
-
-The command comes from the sandbox, so `aix` treats each argument as hostile.
-The safety of an action does not depend on the command being honest. It
-depends only on these rules.
+1. **The sandbox gives facts.** The sandbox service sends git objects, the
+   state of the checkouts, terminal lines, history, and the comments of the
+   agents. It does only actions that change the sandbox: input to a session, a
+   new worktree, a new commit message. It never sends HTML or JavaScript.
+2. **`wdd` renders.** `wdd` treats each byte from the sandbox as hostile. It
+   makes the diffs with its own git and delta config, runs the terminal
+   emulator, and makes the pages of the web UI and the view models of the hub
+   service. All code of the pages is in the `wdd` binary.
+3. **The clients show what `wdd` made.** First, web browsers with the web UI
+   of `wdd`; later, the SwiftUI apps. A client talks only to `wdd`.
+4. **`aix` does the actions that need credentials**, on the laptop: a push, a
+   fetch from GitHub, and a pending review. The user types the command. The
+   web UI shows no `aix` commands (D26).
 
 ## Rule 1: the sandbox does not control the laptop
 
@@ -63,14 +67,14 @@ an ssh connection, a file write, or a request to a host.
    program that a page, a link, or a request from the sandbox can start: no
    local server, no proxy, no URL scheme handler, no browser extension, and no
    editor feature that acts without a command of the user.
-2. **`aix` takes its targets only from the laptop**: the ssh host, the web UI,
-   and the GitHub repos from its config file (`~/.config/aix/config`), or with
-   no host in the config, the name of the user's LLM sandbox VM from the
-   workstations service of corp. The sandbox cannot change either. No argument,
-   flag, or environment variable of `aix` can name another host or repo. `aix`
-   connects to no host that the sandbox supplies. The VS Code extension does
-   not give `aix` a host: it checks that its window is on the sandbox of `aix`
-   (`aix where`).
+2. **`aix` takes its targets only from the laptop**: the ssh host, `wdd` (the
+   `hub` line), and the GitHub repos from its config file
+   (`~/.config/aix/config`), or with no host in the config, the name of the
+   user's LLM sandbox VM from the workstations service of corp. The sandbox
+   cannot change either. No argument, flag, or environment variable of `aix`
+   can name another host or repo. `aix` connects to no host that the sandbox
+   supplies. The VS Code extension does not give `aix` a host: it checks that
+   its window is on the sandbox of `aix` (`aix where`).
 3. **`aix` checks each argument against a strict pattern.** Repos, branches,
    paths, SHAs, and pull request numbers must match the patterns in
    `cmd/aix/main.go`. Paths and branches have no shell metacharacters, so the
@@ -80,11 +84,10 @@ an ssh connection, a file write, or a request to a host.
    commits and the files as laptop git finds them, with a warning for
    `.github/`. It gets the default branch and the pull request from GitHub.
    The user must type a random code on `/dev/tty`. A pipe cannot answer, and an
-   answer in the paste cannot know the code. With `-json`, `aix` writes the plan
+   answer in a paste cannot know the code. With `-json`, `aix` writes the plan
    and the code for the VS Code extension and reads the code from stdin; the
-   extension gives it only after the user clicks in a modal dialog. A command
-   of the form `aix …` alone still cannot answer itself, because the code is
-   new for each run. Do not add a flag that skips the question.
+   extension gives it only after the user clicks in a modal dialog. Do not add
+   a flag that skips the question.
 5. **`aix` limits the effect of each action.** It does not push to the default
    branch, `main`, or `master`. A push replaces a branch only if it is still
    at the commit that `aix` showed (`--force-with-lease`). A review is always
@@ -99,66 +102,73 @@ an ssh connection, a file write, or a request to a host.
 8. **Do not send laptop data back to the sandbox**, except what the user
    confirms: `aix pull` copies one GitHub branch of a repo of the config to the
    sandbox. Errors from GitHub stay in the terminal. (`aix review` deletes the
-   posted comments on the sandbox; that sends only their ids.)
+   posted comments on `wdd`; that sends only their ids.)
 9. **No deep links.** The pages have no `zed://`, `vscode://`, or `webdiff://`
-   links: the editor buttons copy `aix open` and `aix ssh` commands. A page
-   from the sandbox can still open a deep link with no click, so do not let the
-   browser open an app from a sandbox page.
+   links. Do not let a page open an app.
 
-The user must read the command before pressing Enter. A paste can contain
-another command, for example `curl … | sh`. Use a shell with bracketed paste,
-so that a newline in the paste does not run anything. Only a command of the
-form `aix …` is safe whatever its arguments are. The copy buttons show the
-copied text in a toast.
+## Rule 2: the sandbox gives data, never code
 
-## Rule 2: pages from the sandbox reach only the sandbox
+The pages of the web UI run in a browser on the laptop or the phone, on the
+origin of `wdd`. Markup or script from the sandbox on that origin could call
+the hub service with the identity of the device, and send requests from the
+network position of the device: to hosts of the tailnet that the sandbox
+cannot reach, to the LAN, and to sites where the browser has logins.
 
-The pages of the web UI come from the sandbox, and they run in a browser on the
-laptop. A page in a normal browser can send requests from the network position
-of the laptop: to hosts of the tailnet that the laptop can reach and the
-sandbox cannot (the sandbox has a posture that many destinations exclude), to
-the LAN, to services on the laptop, and to sites where the browser has logins.
-Through webdiff, the sandbox would reach more than its own policy permits.
+1. **The sandbox service sends facts, not markup.** Do not add an RPC that
+   returns HTML, JavaScript, CSS, or a URL for a client to open.
+2. **`wdd` treats each byte from the sandbox as hostile (S4).** It sets a size
+   and time limit on each call. It never runs sandbox config, hooks, filters,
+   textconv, or diff drivers: it fetches into its own mirrors with its own git
+   config (`core.hooksPath=/dev/null`, `transfer.fsckObjects`, no system
+   config), and the delta config is the config of `wdd`. It never connects to
+   a host or URL that the sandbox supplies. The pull request poll uses only the
+   hosts of the config of `wdd`, for a repo and a branch that `internal/prs`
+   checks.
+3. **The web UI writes sandbox text only as text (D23).** The Go code writes it
+   escaped. `app.js` writes it with `textContent` and the CSSOM. Terminal rows
+   come as styled runs, not as HTML. The only `innerHTML` is HTML that `wdd`
+   made (the file view). The CSP is the strict CSP of safeweb, with inline
+   styles only.
+4. **Raw files do not run (D24).** The raw file view serves only PNG, JPEG,
+   GIF, WebP, and BMP as such, other text as `text/plain`, and other files as
+   a download, all with `Content-Security-Policy: sandbox`.
+5. **Links are built from checked parts.** A link that the web UI makes is a
+   route of `wdd` with checked parts, or a GitHub URL of a repo and a number
+   that `wdd` checked. `file://` links of a terminal open only a file of a
+   checkout in the file view.
+6. **Other sites cannot use the hub service (D25).** The hub service is on the
+   API mux of safeweb, which refuses form posts; a Connect call needs a JSON
+   or proto content type. The hub service and the GET routes that make a
+   change (`/agent/`) refuse a request with `Sec-Fetch-Site` `cross-site` or
+   `same-site`.
 
-`aix browse` stops this. It starts a Chromium-based browser with its own
-profile and these arguments (`browserArgs`):
+## Rule 3: listeners only on Tailscale or loopback, with an identity check
 
-- `--proxy-server=http://proxy.invalid:1`: each request goes to a proxy that
-  cannot exist (`.invalid` never resolves). Chromium does not fall back to a
-  direct connection when a fixed proxy fails.
-- `--proxy-bypass-list=<-loopback>;<sandbox>`: only requests to the host of the
-  web UI go direct. `<-loopback>` stops the default direct connections to
-  loopback addresses, so services on the laptop are blocked too.
-- `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`: WebRTC cannot
-  use UDP outside the proxy.
-
-This covers `fetch`, XHR, WebSocket, images, scripts, forms, beacons, frames,
-and navigations, and IP addresses as well as names. The profile has no logins
-and asks before each download. `TestBrowserIsolation` in `cmd/aix` checks this
-with a real browser: set `AIX_TEST_CHROME` to run it.
-
-Limits: the browser instance must be the one that `aix browse` started (the
-flags apply when the profile starts). The browser can still ask the OS to open
-a deep link, for example `vscode://`, after a prompt: webdiff uses no deep
-links, so do not allow one. A view of webdiff in a normal browser does not have
-this protection.
-
-## Rule 3: the sandbox serves only on Tailscale, with the identity of the node
-
-The webdiff server must not accept connections on any path other than
-Tailscale, with the identity of the sandbox node:
-
-- It listens only on the Tailscale IPs of the node (`net.Listen` on each
-  address from `tailscale status`). It does not listen on `0.0.0.0`, `::`,
-  loopback, or a LAN address.
-- Each request goes through `ownerAuth.middleware`. That does a `WhoIs` on the
-  local `tailscaled`. It accepts only an untagged node of the user that owns
-  the sandbox node. Do not add routes outside this middleware.
-- Do not use `tsnet` or another node identity. Do not use Tailscale Serve or
-  Funnel, a reverse proxy, or a port forward in front of the server. Do not
-  add an extra listener, for example a debug port or a metrics endpoint.
-- Outbound connections from the sandbox are permitted. Examples are maintner,
-  the read-only git proxy, and GitHub without credentials.
+- **The sandbox service** listens on loopback (`-sandbox-api-listen`, for a
+  `wdd` on the same node, and for development), or on the Tailscale IPs of the
+  sandbox (`-sandbox-api-port`) with the node allowlist `-hub-nodes`
+  (`tsauth.Allowlist`). The loopback listener accepts only a request with a
+  loopback `Host` (`internal/loopback`), so that a web page in a browser on
+  the same host cannot use it (DNS rebinding). The sandbox service gives the
+  agents nothing that they cannot do themselves.
+- **The agent API** is on a Unix socket, `~/.cache/webdiff/agent.sock`, mode
+  0600. Only the user of the sandbox, which the agents are, can open it.
+- **`wdd`** listens with HTTPS from `tailscale cert` on the Tailscale IPs of
+  its node (`-port`), and redirects plain HTTP to it (`-http-redirect-port`).
+  Each request goes through `tsauth.Allowlist`: a WhoIs on the local
+  `tailscaled`, and only the stable node IDs of `-clients`. The sandbox and the
+  workstation are untagged nodes of the same user, so "a node of the owner" is
+  not sufficient (S3). `wdd` refuses to start with the sandbox node
+  (`-sandbox-node`) in `-clients`, or on the sandbox node with no
+  `-insecure-same-node`. The development listener (`-dev-listen`) is on
+  loopback only, with the loopback `Host` check.
+- Never listen on `0.0.0.0`, `::`, or a LAN address. Do not use `tsnet` or
+  another node identity. Do not use Tailscale Serve or Funnel, a reverse proxy,
+  or a port forward in front of a listener. Do not add an extra listener, for
+  example a debug port or a metrics endpoint.
+- Outbound connections from the sandbox and from `wdd` are permitted.
+  Examples are maintner, the read-only git proxy, and GitHub without
+  credentials.
 
 `aix` opens no listener.
 
@@ -167,12 +177,13 @@ Tailscale, with the identity of the sandbox node:
 The sandbox must not hold or receive secret material. Secret material is any
 credential, token, or key, and any data that only laptop credentials can read:
 
-- The webdiff server needs no credentials. Do not add a feature that needs a
-  token on the sandbox. Put such a feature in `aix`, and obey Rule 1.
-- The review comments of the user are on the sandbox (`/api/review/save`), so
-  that all browsers and `aix` see them. They are text that the user wrote for
-  the sandbox and for GitHub, not secrets. The author of a comment is what the
-  sandbox tells, so it is only information.
+- The sandbox service and `wdd` need no credentials. Do not add a feature that
+  needs a token on the sandbox or on `wdd`. Put such a feature in `aix`, and
+  obey Rule 1.
+- `wdd` sends to the sandbox only what the user wrote for the sandbox: input,
+  comments that the user sends to an agent, commit messages, and branch
+  names (S5). The review drafts of the user stay on `wdd` until the user sends
+  them (F6).
 - `aix` must not send credentials to the sandbox: no ssh agent access, and no
   tokens in arguments, environment variables, or files on the sandbox.
 - `aix` must not copy data to the sandbox that the sandbox cannot read itself,
@@ -191,6 +202,26 @@ settings:
   token from the laptop. Turn off `remote.autoForwardPorts`, so that sandbox
   ports do not open on the laptop.
 
+## Milestone 1: wdd on the sandbox node
+
+Until `wdd` runs on its own workstation (milestone 2), it runs on the sandbox
+node with `-insecure-same-node`. Then the sandbox can change the `wdd` binary,
+its data (the drafts, the selections, the branch issues), its listeners, and
+the certificate of the node. Thus, in milestone 1:
+
+- **The web UI is only as trusted as the sandbox.** A changed `wdd` can serve
+  any script on its origin. Rule 2 then protects only against a bug in `wdd`,
+  not against a sandbox that changes `wdd`. A page can send requests from the
+  network position of the browser. Use a browser profile with no logins for
+  the web UI, and do not let it open apps.
+- **`aix review` reads the drafts from a `wdd` that the sandbox controls.**
+  `aix` still checks each comment as hostile, shows it, and asks (Rule 1).
+- Rules 1, 3, and 4 apply in full. The node allowlist of `wdd` still stops
+  other devices.
+
+Milestone 2 removes these limits: `wdd` on a workstation that runs nothing
+that the sandbox controls (S10), and that the sandbox cannot connect to (S2).
+
 ## Known limits
 
 - **`aix ssh` shows the sandbox in your terminal.** An interactive shell is
@@ -198,22 +229,28 @@ settings:
 - **Pushed code runs on GitHub.** A push to a repo can start workflows with the
   secrets of the repo. `aix` shows the changed files and a warning for
   `.github/`, but it cannot see what a change to other files does in CI.
-- **A view in a normal browser** has none of the protection of Rule 2.
+- **The sandbox can lie in its facts**: a branch name, a count, the author of
+  a comment. `wdd` shows them as claims of the sandbox. The diff that the user
+  reviews comes from git objects in the mirror of `wdd`, with their SHAs, and
+  `aix push` checks that HEAD on the sandbox is the SHA that `aix` shows.
 
 ## How the code obeys the rules
 
-- **Server listener (rule 3).** `main` listens on each Tailscale IP of the
-  node, and `ownerAuth.middleware` wraps the whole handler.
-- **Commands on the pages (rule 1).** `writePushButton`, `writeOpenButtons`,
-  and the comments modal make the commands. They emit a button only for a path
-  and a branch that `aix` accepts (`aixPath`, `aixBranchRE`). This is only for
-  convenience: `aix` makes its own checks.
-- **Browser (rule 2).** `cmdBrowse` and `browserArgs` in `cmd/aix/browse.go`.
-- **Reviews (rule 1).** `aix review` reads `/api/review/list` with
-  `sandboxHTTP`, which follows no redirects and limits the size. It checks the
+- **Listeners (rule 3).** `startSandboxAPI` and `startAgentSocket` in
+  `cmd/webdiff`; `serve` in `cmd/wdd/main.go`; `internal/tsauth`;
+  `internal/loopback`.
+- **Hostile facts (rule 2).** `internal/wdd/git.go` and `mirror.go` (the git
+  config of `wdd`), the limits of each call in `internal/wdd`, and
+  `internal/prs` (the checks of the repo and the branch of a query).
+- **Pages (rule 2).** `internal/wdd/web`: `web.Handler` (safeweb, the CSP, and
+  `sameOrigin`), the escaped writers, and `app.js` with `textContent`.
+  `cmd/webdiff/split_web_test.go` and `internal/wdd/hostile_test.go` test
+  hostile text.
+- **Reviews (rule 1).** `aix review` reads `ListComments` of `wdd` with
+  `hubAPI`, which follows no redirects and limits the size. It checks the
   JSON, shows each comment through `clean`, checks that the head of the pull
   request (from GitHub) is HEAD of the checkout, posts a pending review with
-  `gh api`, and deletes the posted comments with `/api/review/delete`.
+  `gh api`, and deletes the posted comments with `DeleteComments`.
 - **VS Code (rule 1).** `runAix` in `vscode/target.js` runs `aix -json`, and
   gives the code only after the dialog. Text from the sandbox goes through
   `plain()`, which removes Markdown links, before VS Code shows it.
@@ -222,7 +259,7 @@ settings:
   for GitHub. `cache.sandboxGit` uses only ssh with `sshArgs`, no credential
   helper, no askpass, and `transfer.fsckObjects`.
 
-When you add a laptop action, add an `aix` command that obeys Rule 1, and a
-button on the page that copies it. The VS Code extension can run it with
-`-json`. Do not add a laptop server, a proxy, a URL handler, or a browser
-extension. Keep `aix` small, and keep it on the standard library.
+When you add a laptop action, add an `aix` command that obeys Rule 1. The VS
+Code extension, and later the Mac app, can run it with `-json`. Do not add a
+laptop server, a proxy, a URL handler, or a browser extension. Keep `aix`
+small, and keep it on the standard library.

@@ -85,10 +85,9 @@ func (*sandboxAPI) SetHistoryLive(ctx context.Context, req *connect.Request[sand
 	return connect.NewResponse(&sandboxv1.SetHistoryLiveResponse{}), nil
 }
 
-// callHandler runs an HTTP handler of the web UI with a JSON body, and
-// returns its status and body. The worktree RPCs use it, so that the
-// logic is in one place while the web UI is there (docs/split/README.md,
-// E5). When the web UI goes, the logic moves into the RPCs.
+// callHandler runs an HTTP handler of the agent API with a JSON body,
+// and returns its status and body. The worktree RPCs use it, so that the
+// RPCs and the agent API share the logic.
 func callHandler(ctx context.Context, h http.HandlerFunc, path string, body any) (int, []byte) {
 	b, _ := json.Marshal(body)
 	r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(b))
@@ -439,4 +438,18 @@ func (*sandboxAPI) ReadPath(ctx context.Context, req *connect.Request[sandboxv1.
 			},
 		},
 	}), nil
+}
+
+// isUnder reports whether p sits inside (or equals) base, after both
+// have been cleaned. ReadPath uses it as a traversal guard:
+// each path that wdd names must resolve under ref.abs.
+func isUnder(p, base string) bool {
+	rel, err := filepath.Rel(base, p)
+	if err != nil {
+		return false
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
 }
