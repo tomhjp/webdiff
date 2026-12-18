@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -150,9 +149,7 @@ func TestWorktreeRenameSameDirectory(t *testing.T) {
 }
 
 func TestWorktreeRenameLiveSession(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux is not installed")
-	}
+	c := startTestRex(t)
 	for _, branch := range []string{"tomhjp/target", "tomhjp/source.x"} {
 		t.Run(branch, func(t *testing.T) {
 			_, wt := renameTestWorktree(t)
@@ -167,50 +164,40 @@ func TestWorktreeRenameLiveSession(t *testing.T) {
 			oldSession := repoSessionName(wt)
 			// A second agent session of the worktree is renamed too.
 			oldSecond := checkoutSessionName(wt, 2)
+			ids := map[string]string{}
 			for _, name := range []string{oldSession, oldSecond} {
-				out, err := tmuxOut(ctx, "new-session", "-d", "-s", name, "-c", wt, "sleep 300")
+				s, err := c.createAgentSession(ctx, name, "sleep · test", wt, "sleep", "sleep", "sleep 300", nil)
 				if err != nil {
-					t.Fatalf("start isolated tmux: %v: %s", err, out)
+					t.Fatalf("start a Rex session: %v", err)
 				}
+				ids[name] = s.ID
+				t.Cleanup(func() { c.destroy(context.Background(), s.ID) })
 			}
 			newPath := filepath.Join(filepath.Dir(wt), worktreeLeaf(branch))
 			t.Cleanup(func() {
-				_, _ = tmuxOut(ctx, "kill-server")
 				wdSessionsMu.Lock()
 				for _, session := range []string{oldSession, oldSecond, repoSessionName(newPath), checkoutSessionName(newPath, 2)} {
 					delete(wdSessionRepo, session)
-					delete(wdSpinning, session)
-					delete(wdLastRaw, session)
-					delete(wdLastChange, session)
 				}
 				wdSessionsMu.Unlock()
 			})
 			recordRepoSession(oldSession, wt)
-			pane, err := tmuxOut(ctx, "display-message", "-p", "-t", "="+oldSession, "#{pane_id}")
-			if err != nil {
-				t.Fatal(err)
-			}
-			secondPane, err := tmuxOut(ctx, "display-message", "-p", "-t", "="+oldSecond, "#{pane_id}")
-			if err != nil {
-				t.Fatal(err)
-			}
 			w := requestWorktreeRename(worktreeSlug(wt), branch)
 			if w.Code != http.StatusOK {
 				t.Fatalf("rename: %d: %s", w.Code, w.Body.String())
 			}
 			path := filepath.Join(filepath.Dir(wt), worktreeLeaf(branch))
-			newSession := repoSessionName(path)
-			got, err := tmuxOut(ctx, "display-message", "-p", "-t", "="+newSession, "#{pane_id}")
-			if err != nil || got != pane {
-				t.Fatalf("pane changed: %q, want %q: %v", got, pane, err)
-			}
-			newSecond := checkoutSessionName(path, 2)
-			got, err = tmuxOut(ctx, "display-message", "-p", "-t", "="+newSecond, "#{pane_id}")
-			if err != nil || got != secondPane {
-				t.Fatalf("second pane changed: %q, want %q: %v", got, secondPane, err)
+			for old, renamed := range map[string]string{
+				oldSession: repoSessionName(path),
+				oldSecond:  checkoutSessionName(path, 2),
+			} {
+				s, ok := c.sessionByLabel(renamed)
+				if !ok || s.ID != ids[old] {
+					t.Fatalf("session %s: %+v, %v; want the session %s", renamed, s, ok, ids[old])
+				}
 			}
 			wdSessionsMu.RLock()
-			ref := wdSessionRepo[newSession]
+			ref := wdSessionRepo[repoSessionName(path)]
 			wdSessionsMu.RUnlock()
 			if ref.abs != path || ref.name != worktreeSlug(path) {
 				t.Fatalf("stale session identity: %v", ref)

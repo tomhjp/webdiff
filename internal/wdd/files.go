@@ -111,6 +111,16 @@ func (s *Server) GetFile(ctx context.Context, req *connect.Request[hubv1.GetFile
 		Ref:  ref,
 		Path: visibleText(p),
 	}
+	// The path on the sandbox, for the copy button of the clients.
+	if co, err := s.checkout(ctx, ref); err == nil {
+		if info, err := call(ctx, s.sandbox.GetInfo, &sandboxv1.GetInfoRequest{}); err == nil {
+			full := co.GetPath()
+			if p != "" {
+				full += "/" + p
+			}
+			view.DisplayPath = visibleText(tildePath(full, info.GetHomeDir()))
+		}
+	}
 	// The disk tells whether p is a directory.
 	resp, err := call(ctx, s.sandbox.ReadPath, &sandboxv1.ReadPathRequest{
 		Ref:      sref,

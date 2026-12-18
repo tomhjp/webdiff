@@ -183,6 +183,9 @@ message GetDiffRequest {
   // agent is the agent for the start button when session n does not
   // run.
   string agent = 7;
+  // file selects one file of the diff: the view has only that file, and
+  // its lines are rendered also if it is generated.
+  string file = 8;
 }
 
 message GetDiffResponse {

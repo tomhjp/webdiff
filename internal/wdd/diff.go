@@ -110,10 +110,11 @@ func (s *Server) GetDiff(ctx context.Context, req *connect.Request[hubv1.GetDiff
 	}
 
 	view := &hubv1.DiffView{
-		HeadSha:     refs.head,
-		SnapshotSha: refs.snapshot,
-		FullContext: msg.GetFullContext(),
-		Agents:      info.GetAgents(),
+		HeadSha:      refs.head,
+		SnapshotSha:  refs.snapshot,
+		FullContext:  msg.GetFullContext(),
+		Agents:       info.GetAgents(),
+		BranchPrefix: visibleText(info.GetBranchPrefix()),
 	}
 	selected, commitView, err := selectedChanges(msg, commits, s.savedSelection(ref))
 	if err != nil && msg.GetCommitSha() == "" {
@@ -161,7 +162,7 @@ func (s *Server) GetDiff(ctx context.Context, req *connect.Request[hubv1.GetDiff
 		})
 		from, target, err = s.selectionTree(ctx, m, commits, selected, refs, workingChanged)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errEmptySelection) {
 		view.EmptyMessage = err.Error()
 	}
 	view.BaseSha = from
@@ -173,7 +174,7 @@ func (s *Server) GetDiff(ctx context.Context, req *connect.Request[hubv1.GetDiff
 		}
 	}
 	if len(view.Files) == 0 && view.EmptyMessage == "" {
-		view.EmptyMessage = "The selected changes are empty."
+		view.EmptyMessage = "No changes selected, or the selected changes are empty."
 	}
 
 	// The messages of the selected commits, the oldest first.
@@ -400,23 +401,28 @@ func (s *Server) selectionTree(ctx context.Context, m string, commits []branchCo
 }
 
 // renderFiles adds the files of the diff from base to target to view.
+// With msg.file, it adds only that file, and renders it also if it is
+// generated.
 func (s *Server) renderFiles(ctx context.Context, m, base, target, snapshot string, msg *hubv1.GetDiffRequest, view *hubv1.DiffView) error {
-	names, err := s.runGitBytes(ctx, m, nil, nil, "diff", "--name-only", "-z", "--no-ext-diff", base, target)
+	files, err := s.changedFiles(ctx, m, base, target)
 	if err != nil {
 		return err
 	}
-	var files []string
-	for _, f := range strings.Split(string(names), "\x00") {
-		if f != "" {
-			files = append(files, f)
+	if only := msg.GetFile(); only != "" {
+		files = slices.DeleteFunc(files, func(f changedFile) bool { return f.path != only })
+		if len(files) == 0 {
+			return connect.NewError(connect.CodeNotFound, errors.New("the selected changes do not change this file"))
 		}
 	}
 	if len(files) > maxDiffFiles {
 		view.EmptyMessage = fmt.Sprintf("The diff has %d files; this view shows the first %d.", len(files), maxDiffFiles)
 		files = files[:maxDiffFiles]
 	}
+	// The numstat reads all the blobs of the diff, so the partial clone
+	// fetches the missing blobs in one request, and not one blob at a
+	// time.
 	stat := &hubv1.Summary{}
-	if out, err := s.runGit(ctx, m, nil, nil, "diff", "--numstat", "--no-ext-diff", "--no-textconv", base, target); err == nil {
+	if out, err := s.runGit(ctx, m, nil, nil, "diff", "--numstat", "-M", "--no-ext-diff", "--no-textconv", base, target); err == nil {
 		for _, line := range strings.Split(out, "\n") {
 			addNumstat(stat, line)
 		}
@@ -424,7 +430,15 @@ func (s *Server) renderFiles(ctx context.Context, m, base, target, snapshot stri
 	if view.Heading != nil {
 		view.Heading.Stats = stat
 	}
-	onDisk := s.regularFiles(ctx, m, snapshot, files)
+	var paths []string
+	for _, f := range files {
+		paths = append(paths, f.path)
+	}
+	onDisk := s.regularFiles(ctx, m, snapshot, paths)
+	var generated map[string]bool
+	if msg.GetFile() == "" {
+		generated = s.generatedFiles(ctx, m, base, target, files)
+	}
 	cols := int(msg.GetColumns())
 	if cols <= 0 {
 		cols = 120
@@ -438,12 +452,18 @@ func (s *Server) renderFiles(ctx context.Context, m, base, target, snapshot stri
 	g.SetLimit(renderParallel)
 	for i, f := range files {
 		g.Go(func() error {
-			fd, err := s.renderFile(gctx, m, pager, base, target, f, cols, msg.GetFullContext())
+			var fd *hubv1.FileDiff
+			var err error
+			if generated[f.path] {
+				fd, err = s.generatedFile(gctx, m, base, target, f)
+			} else {
+				fd, err = s.renderFile(gctx, m, pager, base, target, f, cols, msg.GetFullContext())
+			}
 			if err != nil {
 				return err
 			}
 			if fd != nil {
-				fd.OnDisk = onDisk[f]
+				fd.OnDisk = onDisk[f.path]
 			}
 			out[i] = fd
 			return nil
@@ -530,6 +550,7 @@ func (s *Server) heading(ctx context.Context, co *sandboxv1.Checkout, info *sand
 		Path:        co.GetPath(),
 		DisplayPath: visibleText(tildePath(co.GetPath(), info.GetHomeDir())),
 		Branch:      visibleText(co.GetBranch()),
+		PullRequest: s.pullRequest(ctx, co),
 	}
 }
 

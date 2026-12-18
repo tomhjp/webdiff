@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -207,22 +206,11 @@ func TestRexSessionIndexEvents(t *testing.T) {
 	}
 }
 
-// TestRexLive runs against the real Rex server on this host. Set
-// WEBDIFF_REX_TEST=1 to run it.
+// TestRexLive runs against a Rex server of the test.
 func TestRexLive(t *testing.T) {
-	if os.Getenv("WEBDIFF_REX_TEST") == "" {
-		t.Skip("set WEBDIFF_REX_TEST=1 to test against the Rex server")
-	}
-	if _, err := exec.LookPath("rex"); err != nil {
-		t.Skip("rex is not installed")
-	}
+	c := startTestRex(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	c := newRexClient(defaultRexSocket())
-	go c.run(ctx)
-	if err := c.ensureConnected(ctx); err != nil {
-		t.Fatal(err)
-	}
 	ended := make(chan rexSession, 4)
 	c.onTurnEnd = func(s rexSession) { ended <- s }
 

@@ -1,13 +1,11 @@
 package wdd
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/url"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -18,9 +16,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// paneIDPattern is the pattern of the pane ids: tmux ("%12") or Rex
+// paneIDPattern is the pattern of the pane ids, which are Rex blocks
 // ("session:<id>/block:<id>").
-var paneIDPattern = regexp.MustCompile(`^(%[0-9]{1,9}|session:[A-Za-z0-9_-]{1,100}/block:[A-Za-z0-9_-]{1,100})$`)
+var paneIDPattern = regexp.MustCompile(`^session:[A-Za-z0-9_-]{1,100}/block:[A-Za-z0-9_-]{1,100}$`)
 
 func checkPane(id string) error {
 	if !paneIDPattern.MatchString(id) {
@@ -45,7 +43,8 @@ func (s *Server) GetSession(ctx context.Context, req *connect.Request[hubv1.GetS
 		return nil, err
 	}
 	v := &hubv1.SessionView{
-		Agents: info.GetAgents(),
+		Agents:       info.GetAgents(),
+		BranchPrefix: visibleText(info.GetBranchPrefix()),
 	}
 	var ref *hubv1.CheckoutRef
 	n := int32(1)
@@ -94,6 +93,7 @@ func (s *Server) GetSession(ctx context.Context, req *connect.Request[hubv1.GetS
 			v.Agent = visibleText(pane.GetCommand())
 		}
 		v.Managed = pane.GetManaged()
+		v.Spinning = pane.GetSpinning()
 	}
 	if ref != nil {
 		co, err := s.checkout(ctx, ref)
@@ -275,13 +275,23 @@ func (s *Server) StreamTerminal(ctx context.Context, req *connect.Request[hubv1.
 		}
 	}()
 
-	var raw [][]byte  // the raw lines of the pane
-	var sent []string // the keys of the rows that the client has
+	// A change of a pull request can change the heading.
+	var prChanged <-chan struct{}
+	if ref != nil {
+		prChanged = s.prs.Changes()
+	}
+	var lines int // the number of lines that the client has
 	var started bool
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-prChanged:
+			prChanged = s.prs.Changes()
+			if err := sendHeading(); err != nil {
+				return err
+			}
+			continue
 		case ev, ok := <-events:
 			if !ok {
 				// The stream was too slow for the events, and some
@@ -306,28 +316,16 @@ func (s *Server) StreamTerminal(ctx context.Context, req *connect.Request[hubv1.
 			if u.err != nil {
 				return sandboxError(u.err)
 			}
-			m := u.msg
-			next, err := applyDelta(raw, m)
+			out, next, err := nextRows(lines, u.msg, links)
 			if err != nil {
 				return connect.NewError(connect.CodeDataLoss, err)
 			}
-			if !m.GetReset_() && slices.EqualFunc(next, raw, bytes.Equal) && started {
+			if started && !out.GetReset_() && out.GetDrop() == 0 && int(out.GetKeep()) == lines && len(out.GetAppend()) == 0 {
 				// A keepalive.
 				continue
 			}
-			raw = next
-			rows, keys := renderRows(raw, links)
-			out := &hubv1.TerminalRows{}
 			if !started {
 				out.Reset_ = true
-				out.Append = rows
-			} else {
-				drop, keep, _ := streamDelta(sent, keys)
-				if drop == 0 && keep == len(sent) && keep == len(keys) {
-					continue
-				}
-				out.Drop, out.Keep = int32(drop), int32(keep)
-				out.Append = rows[keep:]
 			}
 			if err := stream.Send(&hubv1.StreamTerminalResponse{
 				Update: &hubv1.StreamTerminalResponse_Rows{
@@ -337,66 +335,74 @@ func (s *Server) StreamTerminal(ctx context.Context, req *connect.Request[hubv1.
 				return err
 			}
 			started = true
-			sent = keys
+			lines = next
 		}
 	}
 }
 
-// applyDelta applies a message of StreamPane to the raw lines. It checks
-// the numbers, which come from the sandbox.
-func applyDelta(raw [][]byte, m *sandboxv1.StreamPaneResponse) ([][]byte, error) {
+// nextRows checks a message of StreamPane against n, the number of lines
+// that wdd and the client have, and returns the change for the client
+// and the new number of lines. The numbers come from the sandbox, so it
+// checks them.
+//
+// Each line of the pane is complete (the vt format of Rex ends the
+// styles of each line), so wdd renders each new line alone, and a line
+// that the client keeps does not change. Thus the change of the rows is
+// the change of the lines, and wdd renders only the new lines, not the
+// whole scrollback. A line that breaks the rule shows wrong, but only
+// that line.
+func nextRows(n int, m *sandboxv1.StreamPaneResponse, links linkFunc) (*hubv1.TerminalRows, int, error) {
 	if m.GetReset_() {
-		raw = nil
+		n = 0
 	}
 	drop, keep := int(m.GetDrop()), int(m.GetKeep())
-	if drop < 0 || keep < 0 || drop+keep > len(raw) {
-		return nil, errors.New("sandbox: bad terminal delta")
+	add := m.GetAppend()
+	if drop < 0 || keep < 0 || drop+keep > n {
+		return nil, 0, errors.New("sandbox: bad terminal delta")
 	}
-	next := append(slices.Clone(raw[drop:drop+keep]), m.GetAppend()...)
-	if len(next) > maxTerminalLines {
-		next = next[len(next)-maxTerminalLines:]
+	// Keep at most maxTerminalLines: the oldest lines go first.
+	if over := keep + len(add) - maxTerminalLines; over > 0 {
+		k := min(over, keep)
+		drop += k
+		keep -= k
+		add = add[over-k:]
 	}
-	return next, nil
+	rows := make([]*hubv1.StyledLine, len(add))
+	for i, l := range add {
+		rows[i] = renderLine(l, links)
+	}
+	return &hubv1.TerminalRows{
+		Reset_: m.GetReset_(),
+		Drop:   int32(drop),
+		Keep:   int32(keep),
+		Append: rows,
+	}, keep + len(add), nil
 }
 
-// renderRows runs the terminal emulator on the raw lines, and returns
-// the rows and a key for each row, which streamDelta compares.
-func renderRows(raw [][]byte, links linkFunc) ([]*hubv1.StyledLine, []string) {
+// renderLine runs the terminal emulator on one raw line of a pane, and
+// returns it as one row. A line that the emulator wraps, or that moves
+// the cursor down, still gives one row.
+func renderLine(raw []byte, links linkFunc) *hubv1.StyledLine {
 	screen, _ := terminal.NewScreen()
-	screen.Write(bytes.Join(raw, []byte("\n")))
+	screen.Write(raw)
+	out := &hubv1.StyledLine{}
+	for _, l := range screen.StyledLines() {
+		out.Runs = append(out.Runs, protoLine(l, links).GetRuns()...)
+	}
+	return out
+}
+
+// renderRows runs the terminal emulator on raw, which can have many
+// lines, and returns the rows. The history view uses it for an archive.
+func renderRows(raw []byte, links linkFunc) []*hubv1.StyledLine {
+	screen, _ := terminal.NewScreen()
+	screen.Write(raw)
 	lines := screen.StyledLines()
 	rows := make([]*hubv1.StyledLine, len(lines))
-	keys := make([]string, len(lines))
 	for i, l := range lines {
 		rows[i] = protoLine(l, links)
-		b, _ := proto.MarshalOptions{Deterministic: true}.Marshal(rows[i])
-		keys[i] = string(b)
 	}
-	return rows, keys
-}
-
-// streamDelta finds drop, keep, and appendLines such that
-// new = old[drop : drop+keep] + appendLines, as the stream of the web UI
-// does (see streamDelta in claude.go).
-func streamDelta(old, new []string) (drop, keep int, appendLines []string) {
-	bestDrop, bestKeep := len(old), 0
-	for candidate := 0; candidate < len(old); candidate++ {
-		n := min(len(old)-candidate, len(new))
-		matched := 0
-		for matched < n && old[candidate+matched] == new[matched] {
-			matched++
-		}
-		if matched > bestKeep {
-			bestDrop, bestKeep = candidate, matched
-		}
-		if bestKeep >= len(old)-candidate-1 {
-			break
-		}
-	}
-	if bestKeep < 2 && bestKeep < len(old) {
-		bestDrop, bestKeep = len(old), 0
-	}
-	return bestDrop, bestKeep, new[bestKeep:]
+	return rows
 }
 
 var hubKeys = map[hubv1.Key]sandboxv1.Key{

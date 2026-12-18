@@ -6,7 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"reflect"
 	"testing"
 	"time"
 
@@ -120,7 +120,7 @@ func TestAllChangesSummaryIncludesBranchAndWorkingTree(t *testing.T) {
 			t.Fatal(err)
 		}
 		runGit(t, repo, "add", name)
-		runGit(t, repo, "commit", "-qm", name)
+		runGit(t, repo, "commit", "-qm", name+"\n\nThe body.\nUpdates #1\n\nUpdates tailscale/corp#2")
 	}
 	if err := os.WriteFile(filepath.Join(repo, "working"), []byte("one\ntwo\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -173,7 +173,14 @@ func TestAllChangesSummaryIncludesBranchAndWorkingTree(t *testing.T) {
 			},
 		},
 	}
-	if !slices.Equal(got.CommitList, wantList) {
+	for i := range wantList {
+		if got.CommitList[i].Committed.IsZero() {
+			t.Errorf("commit %d has no commit time", i)
+		}
+		wantList[i].Committed = got.CommitList[i].Committed
+		wantList[i].IssueLines = []string{"Updates #1", "Updates tailscale/corp#2"}
+	}
+	if !reflect.DeepEqual(got.CommitList, wantList) {
 		t.Fatalf("commit list = %+v, want %+v", got.CommitList, wantList)
 	}
 	// "working" is new, "staged" is new, and "earlier" has one more line.

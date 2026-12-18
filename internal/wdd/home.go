@@ -29,8 +29,16 @@ func (s *Server) GetHome(ctx context.Context, _ *connect.Request[hubv1.GetHomeRe
 	stopped, _ := call(ctx, s.sandbox.ListHistory, &sandboxv1.ListHistoryRequest{
 		StoppedOnly: true,
 	})
+	h := buildHome(info, list.GetCheckouts(), sessions.GetPanes(), stopped.GetEntries())
+	byRef := map[string]*sandboxv1.Checkout{}
+	for _, c := range list.GetCheckouts() {
+		if ref, ok := hubRef(c.GetRef()); ok {
+			byRef[refKey(ref)] = c
+		}
+	}
+	s.addGroupPRs(ctx, h, byRef)
 	return connect.NewResponse(&hubv1.GetHomeResponse{
-		Home: buildHome(info, list.GetCheckouts(), sessions.GetPanes(), stopped.GetEntries()),
+		Home: h,
 	}), nil
 }
 

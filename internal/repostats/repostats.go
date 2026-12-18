@@ -18,6 +18,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/tomhjp/webdiff/internal/gitindex"
+	"github.com/tomhjp/webdiff/internal/prs"
 )
 
 type Kind string
@@ -69,6 +70,11 @@ func (t Target) Dirty() bool { return t.Uncommitted.Files > 0 }
 type Commit struct {
 	SHA     string
 	Subject string
+	// Committed is the committer date.
+	Committed time.Time
+	// IssueLines are the lines of the message that can name GitHub
+	// issues (see prs.IssueLine).
+	IssueLines []string
 	Summary
 }
 
@@ -378,7 +384,7 @@ func (m *Manager) calculate(ctx context.Context, t Target) (Target, error) {
 		// git applies -n before --reverse, so this gives the newest
 		// commits, the oldest first.
 		out, err = output("log", "--first-parent", "--diff-merges=first-parent", "--numstat", "--no-ext-diff", "--reverse",
-			"-n", strconv.Itoa(MaxCommitList), "--format=%x00%H %s", base+"..HEAD")
+			"-n", strconv.Itoa(MaxCommitList), "--format="+commitLogFormat, base+"..HEAD")
 		if err != nil {
 			return t, err
 		}
@@ -406,40 +412,70 @@ func (m *Manager) calculate(ctx context.Context, t Target) (Target, error) {
 	return t, nil
 }
 
-// parseCommitLog parses the output of git log with
-// --format=%x00%H %s and --numstat. Each commit line starts with NUL,
-// so that it is different from the numstat lines that follow it.
+// commitLogFormat is the format of the commit log of a target. Each
+// commit starts with NUL, then the SHA, the committer date, and the
+// subject, then 0x01, the message, and 0x02. The numstat lines of the
+// commit follow.
+const commitLogFormat = "%x00%H %ct %s%x01%B%x02"
+
+// maxIssueLines is the most issue lines of a commit that a target
+// keeps.
+const maxIssueLines = 10
+
+// parseCommitLog parses the output of git log with commitLogFormat and
+// --numstat.
 func parseCommitLog(out string) []Commit {
 	var list []Commit
-	for _, line := range strings.Split(out, "\n") {
-		if header, ok := strings.CutPrefix(line, "\x00"); ok {
-			if sha, subject, ok := strings.Cut(header, " "); ok {
-				list = append(list, Commit{
-					SHA:     sha,
-					Subject: subject,
-				})
+	for _, rec := range strings.Split(out, "\x00") {
+		header, rest, ok := strings.Cut(rec, "\x01")
+		if !ok {
+			continue
+		}
+		msg, numstat, _ := strings.Cut(rest, "\x02")
+		sha, header, _ := strings.Cut(header, " ")
+		ct, subject, _ := strings.Cut(header, " ")
+		c := Commit{
+			SHA:     sha,
+			Subject: subject,
+		}
+		if sec, err := strconv.ParseInt(ct, 10, 64); err == nil {
+			c.Committed = time.Unix(sec, 0)
+		}
+		for line := range strings.Lines(msg) {
+			if len(c.IssueLines) < maxIssueLines && prs.IssueLine(line) {
+				c.IssueLines = append(c.IssueLines, strings.TrimSpace(line))
 			}
-			continue
 		}
-		if len(list) == 0 || line == "" {
-			continue
+		for _, line := range strings.Split(numstat, "\n") {
+			// A numstat line is "<ins>\t<del>\t<path>". A binary
+			// file has "-" for both counts.
+			f := strings.SplitN(line, "\t", 3)
+			if len(f) != 3 {
+				continue
+			}
+			c.Files++
+			if n, err := strconv.Atoi(f[0]); err == nil {
+				c.Ins += n
+			}
+			if n, err := strconv.Atoi(f[1]); err == nil {
+				c.Del += n
+			}
 		}
-		// A numstat line is "<ins>\t<del>\t<path>". A binary file has
-		// "-" for both counts.
-		f := strings.SplitN(line, "\t", 3)
-		if len(f) != 3 {
-			continue
-		}
-		c := &list[len(list)-1]
-		c.Files++
-		if n, err := strconv.Atoi(f[0]); err == nil {
-			c.Ins += n
-		}
-		if n, err := strconv.Atoi(f[1]); err == nil {
-			c.Del += n
-		}
+		list = append(list, c)
 	}
 	return list
+}
+
+// LastCommit returns the newest committer date of the commits of t,
+// or zero.
+func (t Target) LastCommit() time.Time {
+	var last time.Time
+	for _, c := range t.CommitList {
+		if c.Committed.After(last) {
+			last = c.Committed
+		}
+	}
+	return last
 }
 
 func stat(ctx context.Context, env []string, dir string, refs ...string) (Summary, error) {

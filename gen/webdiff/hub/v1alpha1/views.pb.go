@@ -1834,8 +1834,10 @@ type DiffView struct {
 	Agents        []string      `protobuf:"bytes,14,rep,name=agents,proto3" json:"agents,omitempty"`
 	// github is set when the checkout has a GitHub repo and commits. The
 	// Mac uses it for aix push and aix review.
-	Github        *GitHubTarget `protobuf:"bytes,15,opt,name=github,proto3" json:"github,omitempty"`
-	FullContext   bool          `protobuf:"varint,16,opt,name=full_context,json=fullContext,proto3" json:"full_context,omitempty"`
+	Github      *GitHubTarget `protobuf:"bytes,15,opt,name=github,proto3" json:"github,omitempty"`
+	FullContext bool          `protobuf:"varint,16,opt,name=full_context,json=fullContext,proto3" json:"full_context,omitempty"`
+	// branch_prefix is the default prefix of a new branch.
+	BranchPrefix  string `protobuf:"bytes,17,opt,name=branch_prefix,json=branchPrefix,proto3" json:"branch_prefix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1980,6 +1982,13 @@ func (x *DiffView) GetFullContext() bool {
 		return x.FullContext
 	}
 	return false
+}
+
+func (x *DiffView) GetBranchPrefix() string {
+	if x != nil {
+		return x.BranchPrefix
+	}
+	return ""
 }
 
 // ChangeChoice is one choice of the changes picker.
@@ -2161,8 +2170,17 @@ type FileDiff struct {
 	Added            int32       `protobuf:"varint,6,opt,name=added,proto3" json:"added,omitempty"`
 	Removed          int32       `protobuf:"varint,7,opt,name=removed,proto3" json:"removed,omitempty"`
 	Lines            []*DiffLine `protobuf:"bytes,8,rep,name=lines,proto3" json:"lines,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// old_path is the path before the change when the change renames the
+	// file, else "".
+	OldPath string `protobuf:"bytes,9,opt,name=old_path,json=oldPath,proto3" json:"old_path,omitempty"`
+	// generated is true for a generated file: its linguist-generated
+	// attribute is set, or it starts with a "Code generated ... DO NOT
+	// EDIT" comment. Its lines are not rendered; GetDiff with file renders
+	// them. The sandbox controls both signs, so a client shows that the
+	// file is collapsed, with its line counts.
+	Generated     bool `protobuf:"varint,10,opt,name=generated,proto3" json:"generated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FileDiff) Reset() {
@@ -2249,6 +2267,20 @@ func (x *FileDiff) GetLines() []*DiffLine {
 		return x.Lines
 	}
 	return nil
+}
+
+func (x *FileDiff) GetOldPath() string {
+	if x != nil {
+		return x.OldPath
+	}
+	return ""
+}
+
+func (x *FileDiff) GetGenerated() bool {
+	if x != nil {
+		return x.Generated
+	}
+	return false
 }
 
 // DiffLine is one line of a file diff. gutter is the line-number column
@@ -2507,7 +2539,11 @@ type SessionView struct {
 	Agents        []string      `protobuf:"bytes,9,rep,name=agents,proto3" json:"agents,omitempty"`
 	// running is false if session n of the checkout does not run. Then the
 	// client can start it.
-	Running       bool `protobuf:"varint,10,opt,name=running,proto3" json:"running,omitempty"`
+	Running bool `protobuf:"varint,10,opt,name=running,proto3" json:"running,omitempty"`
+	// spinning is true while the agent of the pane works.
+	Spinning bool `protobuf:"varint,11,opt,name=spinning,proto3" json:"spinning,omitempty"`
+	// branch_prefix is the default prefix of a new branch.
+	BranchPrefix  string `protobuf:"bytes,12,opt,name=branch_prefix,json=branchPrefix,proto3" json:"branch_prefix,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2612,6 +2648,20 @@ func (x *SessionView) GetRunning() bool {
 	return false
 }
 
+func (x *SessionView) GetSpinning() bool {
+	if x != nil {
+		return x.Spinning
+	}
+	return false
+}
+
+func (x *SessionView) GetBranchPrefix() string {
+	if x != nil {
+		return x.BranchPrefix
+	}
+	return ""
+}
+
 // TerminalRows changes the rows that the client has:
 // new = old[drop : drop+keep] + append.
 type TerminalRows struct {
@@ -2694,7 +2744,10 @@ type FileView struct {
 	//	*FileView_Text
 	//	*FileView_Markdown
 	//	*FileView_Placeholder
-	Content       isFileView_Content `protobuf_oneof:"content"`
+	Content isFileView_Content `protobuf_oneof:"content"`
+	// display_path is the path of the file or directory on the sandbox,
+	// with "~" for the home directory.
+	DisplayPath   string `protobuf:"bytes,7,opt,name=display_path,json=displayPath,proto3" json:"display_path,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2782,6 +2835,13 @@ func (x *FileView) GetPlaceholder() string {
 		if x, ok := x.Content.(*FileView_Placeholder); ok {
 			return x.Placeholder
 		}
+	}
+	return ""
+}
+
+func (x *FileView) GetDisplayPath() string {
+	if x != nil {
+		return x.DisplayPath
 	}
 	return ""
 }
@@ -3364,7 +3424,7 @@ const file_webdiff_hub_v1alpha1_views_proto_rawDesc = "" +
 	"\amanaged\x18\v \x01(\bR\amanaged\x123\n" +
 	"\x03ref\x18\f \x01(\v2!.webdiff.hub.v1alpha1.CheckoutRefR\x03ref\x12\f\n" +
 	"\x01n\x18\r \x01(\x05R\x01n\x12\x10\n" +
-	"\x03tag\x18\x0e \x01(\tR\x03tag\"\xef\x05\n" +
+	"\x03tag\x18\x0e \x01(\tR\x03tag\"\x94\x06\n" +
 	"\bDiffView\x127\n" +
 	"\aheading\x18\x01 \x01(\v2\x1d.webdiff.hub.v1alpha1.HeadingR\aheading\x12\x19\n" +
 	"\bhead_sha\x18\x02 \x01(\tR\aheadSha\x12\x19\n" +
@@ -3383,7 +3443,8 @@ const file_webdiff_hub_v1alpha1_views_proto_rawDesc = "" +
 	"\x0eother_sessions\x18\r \x03(\v2 .webdiff.hub.v1alpha1.SessionRowR\rotherSessions\x12\x16\n" +
 	"\x06agents\x18\x0e \x03(\tR\x06agents\x12:\n" +
 	"\x06github\x18\x0f \x01(\v2\".webdiff.hub.v1alpha1.GitHubTargetR\x06github\x12!\n" +
-	"\ffull_context\x18\x10 \x01(\bR\vfullContext\"\xbd\x01\n" +
+	"\ffull_context\x18\x10 \x01(\bR\vfullContext\x12#\n" +
+	"\rbranch_prefix\x18\x11 \x01(\tR\fbranchPrefix\"\xbd\x01\n" +
 	"\fChangeChoice\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x127\n" +
@@ -3396,7 +3457,7 @@ const file_webdiff_hub_v1alpha1_views_proto_rawDesc = "" +
 	"\x06author\x18\x02 \x01(\tR\x06author\x12.\n" +
 	"\x04date\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x04date\x12\x12\n" +
 	"\x04body\x18\x04 \x01(\tR\x04body\x12\x1a\n" +
-	"\beditable\x18\x05 \x01(\bR\beditable\"\xfd\x01\n" +
+	"\beditable\x18\x05 \x01(\bR\beditable\"\xb6\x02\n" +
 	"\bFileDiff\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x18\n" +
 	"\aheading\x18\x02 \x01(\tR\aheading\x12\x17\n" +
@@ -3405,7 +3466,10 @@ const file_webdiff_hub_v1alpha1_views_proto_rawDesc = "" +
 	"\x06binary\x18\x05 \x01(\bR\x06binary\x12\x14\n" +
 	"\x05added\x18\x06 \x01(\x05R\x05added\x12\x18\n" +
 	"\aremoved\x18\a \x01(\x05R\aremoved\x124\n" +
-	"\x05lines\x18\b \x03(\v2\x1e.webdiff.hub.v1alpha1.DiffLineR\x05lines\"\xe8\x01\n" +
+	"\x05lines\x18\b \x03(\v2\x1e.webdiff.hub.v1alpha1.DiffLineR\x05lines\x12\x19\n" +
+	"\bold_path\x18\t \x01(\tR\aoldPath\x12\x1c\n" +
+	"\tgenerated\x18\n" +
+	" \x01(\bR\tgenerated\"\xe8\x01\n" +
 	"\bDiffLine\x126\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\".webdiff.hub.v1alpha1.DiffLineKindR\x04kind\x12\x19\n" +
 	"\bold_line\x18\x02 \x01(\x05R\aoldLine\x12\x19\n" +
@@ -3423,7 +3487,7 @@ const file_webdiff_hub_v1alpha1_views_proto_rawDesc = "" +
 	"\x06branch\x18\x02 \x01(\tR\x06branch\x12\x19\n" +
 	"\bhead_sha\x18\x03 \x01(\tR\aheadSha\x12\x10\n" +
 	"\x03dir\x18\x04 \x01(\tR\x03dir\x12\x1b\n" +
-	"\tfull_view\x18\x05 \x01(\bR\bfullView\"\xc4\x02\n" +
+	"\tfull_view\x18\x05 \x01(\bR\bfullView\"\x85\x03\n" +
 	"\vSessionView\x127\n" +
 	"\aheading\x18\x01 \x01(\v2\x1d.webdiff.hub.v1alpha1.HeadingR\aheading\x12\x17\n" +
 	"\apane_id\x18\x02 \x01(\tR\x06paneId\x12\x18\n" +
@@ -3435,19 +3499,22 @@ const file_webdiff_hub_v1alpha1_views_proto_rawDesc = "" +
 	"\x0eother_sessions\x18\b \x03(\v2 .webdiff.hub.v1alpha1.SessionRowR\rotherSessions\x12\x16\n" +
 	"\x06agents\x18\t \x03(\tR\x06agents\x12\x18\n" +
 	"\arunning\x18\n" +
-	" \x01(\bR\arunning\"\x86\x01\n" +
+	" \x01(\bR\arunning\x12\x1a\n" +
+	"\bspinning\x18\v \x01(\bR\bspinning\x12#\n" +
+	"\rbranch_prefix\x18\f \x01(\tR\fbranchPrefix\"\x86\x01\n" +
 	"\fTerminalRows\x12\x14\n" +
 	"\x05reset\x18\x01 \x01(\bR\x05reset\x12\x12\n" +
 	"\x04drop\x18\x02 \x01(\x05R\x04drop\x12\x12\n" +
 	"\x04keep\x18\x03 \x01(\x05R\x04keep\x128\n" +
-	"\x06append\x18\x04 \x03(\v2 .webdiff.hub.v1alpha1.StyledLineR\x06append\"\xc2\x02\n" +
+	"\x06append\x18\x04 \x03(\v2 .webdiff.hub.v1alpha1.StyledLineR\x06append\"\xe5\x02\n" +
 	"\bFileView\x123\n" +
 	"\x03ref\x18\x01 \x01(\v2!.webdiff.hub.v1alpha1.CheckoutRefR\x03ref\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12F\n" +
 	"\tdirectory\x18\x03 \x01(\v2&.webdiff.hub.v1alpha1.DirectoryListingH\x00R\tdirectory\x124\n" +
 	"\x04text\x18\x04 \x01(\v2\x1e.webdiff.hub.v1alpha1.TextFileH\x00R\x04text\x12@\n" +
 	"\bmarkdown\x18\x05 \x01(\v2\".webdiff.hub.v1alpha1.MarkdownFileH\x00R\bmarkdown\x12\"\n" +
-	"\vplaceholder\x18\x06 \x01(\tH\x00R\vplaceholderB\t\n" +
+	"\vplaceholder\x18\x06 \x01(\tH\x00R\vplaceholder\x12!\n" +
+	"\fdisplay_path\x18\a \x01(\tR\vdisplayPathB\t\n" +
 	"\acontent\"R\n" +
 	"\x10DirectoryListing\x12>\n" +
 	"\aentries\x18\x01 \x03(\v2$.webdiff.hub.v1alpha1.DirectoryEntryR\aentries\"O\n" +

@@ -3,6 +3,7 @@ package wdd
 import (
 	"context"
 	"errors"
+	"log"
 	"regexp"
 
 	"connectrpc.com/connect"
@@ -73,7 +74,7 @@ func (s *Server) GetHistory(ctx context.Context, req *connect.Request[hubv1.GetH
 		return nil, err
 	}
 	e := h.GetEntry()
-	rows, _ := renderRows([][]byte{h.GetAnsi()}, fileLinks(list.GetCheckouts()))
+	rows := renderRows(h.GetAnsi(), fileLinks(list.GetCheckouts()))
 	resp := &hubv1.GetHistoryResponse{
 		Entry:     historyRow(e),
 		Lines:     rows,
@@ -171,6 +172,11 @@ func (s *Server) RenameWorktree(ctx context.Context, req *connect.Request[hubv1.
 	if err != nil {
 		return nil, err
 	}
+	// The issues of the branch go to the new branch.
+	var oldBranch string
+	if co, err := s.checkout(ctx, req.Msg.GetRef()); err == nil {
+		oldBranch = co.GetBranch()
+	}
 	resp, err := call(ctx, s.sandbox.RenameWorktree, &sandboxv1.RenameWorktreeRequest{
 		Ref:    ref,
 		Branch: req.Msg.GetBranch(),
@@ -181,6 +187,11 @@ func (s *Server) RenameWorktree(ctx context.Context, req *connect.Request[hubv1.
 	nref, ok := hubRef(resp.GetRef())
 	if !ok {
 		return nil, connect.NewError(connect.CodeDataLoss, errors.New("sandbox: bad worktree name"))
+	}
+	if oldBranch != "" && oldBranch != req.Msg.GetBranch() {
+		if err := s.issues.Rename(oldBranch, req.Msg.GetBranch()); err != nil {
+			log.Printf("move the issues of branch %q: %v", oldBranch, err)
+		}
 	}
 	// The state of the user moves to the new name.
 	oldKey, newKey := refKey(req.Msg.GetRef()), refKey(nref)

@@ -18,7 +18,7 @@ import (
 // The session RPCs of the sandbox service. Each one does what the HTTP
 // handler of today does (see docs/split/current-api.md).
 
-// protoKeys maps the keys of SendKey to the tmux key names of
+// protoKeys maps the keys of SendKey to the key names of
 // allowedPaneKeys.
 var protoKeys = map[sandboxv1.Key]string{
 	sandboxv1.Key_KEY_LEFT:   "Left",
@@ -30,13 +30,9 @@ var protoKeys = map[sandboxv1.Key]string{
 	sandboxv1.Key_KEY_CTRL_T: "C-t",
 }
 
-// checkPaneID returns an error if id is not a tmux pane id or a Rex pane
-// id.
+// checkPaneID returns an error if id is not a Rex pane id.
 func checkPaneID(id string) error {
 	if isRexPane(id) {
-		return nil
-	}
-	if len(id) > 1 && id[0] == '%' && strings.Trim(id[1:], "0123456789") == "" {
 		return nil
 	}
 	return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("bad pane id %q", id))
@@ -107,34 +103,23 @@ func (*sandboxAPI) StartSession(ctx context.Context, req *connect.Request[sandbo
 	}), nil
 }
 
-// Limits of StreamPane, as in handlePaneStream.
-const (
-	paneStreamPoll    = 250 * time.Millisecond
-	paneStreamMinEmit = 750 * time.Millisecond
-)
+// paneStreamMinEmit is the shortest time between two messages of
+// StreamPane, as in handlePaneStream.
+const paneStreamMinEmit = 750 * time.Millisecond
 
 func (*sandboxAPI) StreamPane(ctx context.Context, req *connect.Request[sandboxv1.StreamPaneRequest], stream *connect.ServerStream[sandboxv1.StreamPaneResponse]) error {
 	paneID := req.Msg.GetPaneId()
 	if err := checkPaneID(paneID); err != nil {
 		return err
 	}
-	var changes <-chan struct{}
-	var poll <-chan time.Time
-	if sessionID, blockID, ok := parseRexPaneID(paneID); ok {
-		if rexc == nil {
-			return connect.NewError(connect.CodeUnavailable, errors.New("rex is not available"))
-		}
-		ch, stop := rexc.watchBlock(sessionID, blockID)
-		defer stop()
-		changes = ch
-		t := time.NewTicker(10 * time.Second)
-		defer t.Stop()
-		poll = t.C
-	} else {
-		t := time.NewTicker(paneStreamPoll)
-		defer t.Stop()
-		poll = t.C
-	}
+	// The data connection of Rex tells when the pane changes. A slow
+	// poll is a safety net while the data connection connects again.
+	sessionID, blockID, _ := parseRexPaneID(paneID)
+	changes, stop := rexc.watchBlock(sessionID, blockID)
+	defer stop()
+	pollTicker := time.NewTicker(10 * time.Second)
+	defer pollTicker.Stop()
+	poll := pollTicker.C
 	var last []string
 	var lastRaw string
 	var lastEmit time.Time

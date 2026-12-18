@@ -86,7 +86,7 @@ func TestHistoryMetaLive(t *testing.T) {
 	}
 }
 
-// An unresolvable session (someone's own `tmux new -s x-wd`) has no ref to
+// An unresolvable session (someone's own `rex new x-wd`) has no ref to
 // resume into, so it must never become sticky.
 func TestHistoryMetaLiveUnresolved(t *testing.T) {
 	historyRoot = t.TempDir()
@@ -140,7 +140,7 @@ func TestStoppedSessions(t *testing.T) {
 		t.Fatalf("stoppedSessions = %+v, want one foo-wd", stopped)
 	}
 
-	// A session that's live in tmux belongs in the live rows, not here.
+	// A session that's live in Rex belongs in the live rows, not here.
 	if got := stoppedSessions(map[string]bool{"foo-wd": true}); len(got) != 0 {
 		t.Errorf("live session listed as stopped: %+v", got)
 	}

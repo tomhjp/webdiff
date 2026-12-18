@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -22,11 +20,12 @@ import (
 	"time"
 
 	terminal "github.com/buildkite/terminal-to-html/v3"
+	"github.com/tomhjp/webdiff/internal/prs"
 	"github.com/tomhjp/webdiff/internal/repostats"
 )
 
-// Pane is one tmux pane that's a candidate for receiving review
-// comments. Label is what the picker shows to the user.
+// Pane is one agent pane (a Rex block) that's a candidate for receiving
+// review comments. Label is what the picker shows to the user.
 type Pane struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
@@ -50,7 +49,7 @@ type Comment struct {
 //
 // Repo is the URL path the browser was viewing (e.g. "/webdiff"); the
 // server translates it to an absolute filesystem path and uses the
-// path basename to derive a `webdiff-<base>` tmux session that's
+// path basename to derive a `<base>-wd` Rex session that's
 // dedicated to this repo. No pane-picker fields any more — the
 // "session per repo" model auto-creates the session on first send.
 //
@@ -62,23 +61,17 @@ type sendRequest struct {
 	Comments []Comment `json:"comments"`
 }
 
-// wdSession* tracks live pane-change state for all *-wd tmux sessions,
-// updated by the background watcher and consumed by the listing page.
+// wdSessionRepo maps a *-wd session name to the repo it was spawned
+// for, populated by ensureAgentSession.
 var (
 	wdSessionsMu sync.RWMutex
-	wdSpinning   = map[string]bool{}
-	wdLastRaw    = map[string]string{}
-	wdLastChange = map[string]time.Time{}
-	// wdSessionRepo maps a *-wd tmux session name to the repo it was
-	// spawned for, populated by ensureAgentSession. Consumed by
-	// pollWdSessions when broadcasting turn-ended events so subscribers
+	// wdSessionRepo is consumed by onRexTurnEnd when broadcasting
+	// turn-ended events so subscribers
 	// know which repo to sync without having to reverse-derive the path
 	// from the session name (which can ambiguate when repos in rootDir
 	// and worktreesRoot share a basename).
 	wdSessionRepo = map[string]repoRef{}
 )
-
-const wdSpinTimeout = 3 * time.Second
 
 // turnEvent fires when a *-wd session transitions from "spinning" to
 // "idle" — our proxy for "the agent just finished its turn." The
@@ -87,7 +80,7 @@ const wdSpinTimeout = 3 * time.Second
 type turnEvent struct {
 	Kind    string `json:"kind"`    // "repos" or "worktrees"
 	Name    string `json:"name"`    // repo basename / URL slug
-	Session string `json:"session"` // tmux session name
+	Session string `json:"session"` // Rex session label
 	TS      int64  `json:"ts"`      // unix milliseconds
 }
 
@@ -110,7 +103,7 @@ func subscribeTurnEvents() (<-chan turnEvent, func()) {
 }
 
 // broadcastTurnEvent is non-blocking: slow subscribers drop events
-// rather than backing up the poller. Subscribers are expected to be
+// rather than backing up the Rex client. Subscribers are expected to be
 // idempotent (a missed event just means the next agent turn re-fires
 // the sync).
 func broadcastTurnEvent(ev turnEvent) {
@@ -155,42 +148,24 @@ func recordRepoSession(sessionName, repoPath string) {
 // startSessionWatcher watches every *-wd session for the end of an
 // agent turn.
 //
-// Rex sessions report it: rexClient follows each agent's OSC 7501
-// status or Claude Code's title, and calls onRexTurnEnd. While an agent
-// works, its scrollback is archived every rexHistoryInterval.
-//
-// tmux sessions, which started before webdiff moved to Rex, are polled
-// once per second and marked as spinning when their pane content has
-// changed within the last wdSpinTimeout.
+// Rex reports it: rexClient follows each agent's OSC 7501 status or
+// Claude Code's title, and calls onRexTurnEnd. While an agent works, its
+// scrollback is archived every rexHistoryInterval.
 func startSessionWatcher(ctx context.Context) {
-	if rexc != nil {
-		rexc.onTurnEnd = onRexTurnEnd
-		go func() {
-			t := time.NewTicker(rexHistoryInterval)
-			defer t.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-t.C:
-					for _, s := range rexc.snapshot() {
-						if s.spinning && isWebdiffSession(s.Label) {
-							captureHistory(ctx, s.Label, s.Created, false)
-						}
-					}
-				}
-			}
-		}()
-	}
+	rexc.onTurnEnd = onRexTurnEnd
 	go func() {
-		t := time.NewTicker(time.Second)
+		t := time.NewTicker(rexHistoryInterval)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				pollWdSessions(ctx)
+				for _, s := range rexc.snapshot() {
+					if s.spinning && isWebdiffSession(s.Label) {
+						captureHistory(ctx, s.Label, s.Created, false)
+					}
+				}
 			}
 		}
 	}()
@@ -225,129 +200,11 @@ func onRexTurnEnd(s rexSession) {
 	}
 }
 
-func pollWdSessions(ctx context.Context) {
-	out, err := tmuxOut(ctx, "list-sessions", "-F", "#{session_name}\t#{session_created}\t#{pane_current_path}")
-	if err != nil {
-		if isTmuxDown(err) {
-			wdSessionsMu.Lock()
-			wdSpinning = map[string]bool{}
-			wdLastRaw = map[string]string{}
-			wdLastChange = map[string]time.Time{}
-			wdSessionsMu.Unlock()
-		}
-		return
-	}
-	type snap struct {
-		name    string
-		created int64
-		path    string
-		raw     string
-	}
-	var snaps []snap
-	active := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		name, rest, _ := strings.Cut(line, "\t")
-		if !isWebdiffSession(name) {
-			continue
-		}
-		createdStr, path, _ := strings.Cut(rest, "\t")
-		active[name] = true
-		raw, err := tmuxOut(ctx, "capture-pane", "-p", "-t", name+":0.0")
-		if err != nil {
-			continue
-		}
-		created, _ := strconv.ParseInt(strings.TrimSpace(createdStr), 10, 64)
-		snaps = append(snaps, snap{name: name, created: created, path: path, raw: raw})
-	}
-
-	// Re-register any session missing from wdSessionRepo. The map is
-	// in-memory, so a webdiff restart leaves it empty while the tmux
-	// sessions it described are still running — without this, turn events
-	// never fire for them again (and the sync client's auto-pull stays
-	// dead) until someone hits /agent for that repo. The pane's cwd
-	// avoids reverse-deriving the repo from the session name — that scan
-	// can't tell a repo from a worktree sharing its basename. Use
-	// pane_current_path, not session_path: the latter is frozen at
-	// creation and doesn't follow a directory rename.
-	wdSessionsMu.RLock()
-	var unregistered []snap
-	for _, s := range snaps {
-		if _, ok := wdSessionRepo[s.name]; !ok && s.path != "" {
-			unregistered = append(unregistered, s)
-		}
-	}
-	wdSessionsMu.RUnlock()
-	for _, s := range unregistered {
-		recordRepoSession(s.name, s.path)
-	}
-
-	now := time.Now()
-	var transitions []turnEvent
-	// changed / wentIdle drive the history capture below; collected under
-	// the lock but acted on after it's released (captureHistory shells out
-	// to tmux and writes files — not work to hold the watcher mutex for).
-	changed := make(map[string]bool, len(snaps))
-	wentIdle := make(map[string]bool, len(snaps))
-	wdSessionsMu.Lock()
-	for _, s := range snaps {
-		prev, seen := wdLastRaw[s.name]
-		wdLastRaw[s.name] = s.raw
-		if seen && s.raw != prev {
-			wdLastChange[s.name] = now
-			changed[s.name] = true
-		}
-		lc := wdLastChange[s.name]
-		nowSpinning := !lc.IsZero() && now.Sub(lc) < wdSpinTimeout
-		// Spinning→idle is the turn-end signal. We require the
-		// previous tick to have been spinning to avoid firing on
-		// every startup-idle session.
-		if wdSpinning[s.name] && !nowSpinning {
-			wentIdle[s.name] = true
-			if ref, ok := wdSessionRepo[s.name]; ok {
-				transitions = append(transitions, turnEvent{
-					Kind:    ref.kind,
-					Name:    ref.name,
-					Session: s.name,
-					TS:      now.UnixMilli(),
-				})
-			}
-		}
-		wdSpinning[s.name] = nowSpinning
-	}
-	for name := range wdSpinning {
-		if !active[name] {
-			delete(wdSpinning, name)
-			delete(wdLastRaw, name)
-			delete(wdLastChange, name)
-			delete(wdSessionRepo, name)
-		}
-	}
-	wdSessionsMu.Unlock()
-	// Archive scrollback for sessions that produced new output (throttled)
-	// or just finished a turn (forced, so the resting state is always
-	// captured complete).
-	for _, s := range snaps {
-		if changed[s.name] || wentIdle[s.name] {
-			captureHistory(ctx, s.name, s.created, wentIdle[s.name])
-		}
-	}
-	for _, ev := range transitions {
-		broadcastTurnEvent(ev)
-	}
-}
-
 // handleSessionsSpinning returns a JSON object of session-name → true
 // for every *-wd session currently spinning, for the listing page's
 // live spinner indicators.
 func handleSessionsSpinning(w http.ResponseWriter, r *http.Request) {
-	wdSessionsMu.RLock()
 	result := make(map[string]bool)
-	for name, spinning := range wdSpinning {
-		if spinning {
-			result[name] = true
-		}
-	}
-	wdSessionsMu.RUnlock()
 	for _, s := range rexc.snapshot() {
 		if s.spinning {
 			result[s.Label] = true
@@ -382,7 +239,7 @@ func registerAgentRoutes(mux *http.ServeMux) {
 const maxAttachmentBytes = 20 * 1024 * 1024
 
 // attachmentNameRE strips a filename down to characters safe in a
-// disk path (and a tmux/terminal copy-paste). Anything outside the
+// disk path (and a terminal copy-paste). Anything outside the
 // allowed set collapses to a single underscore so two adjacent bad
 // runs don't blow the name out.
 var attachmentNameRE = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -486,7 +343,7 @@ func handlePaneAttach(w http.ResponseWriter, r *http.Request) {
 // handleTurnEvents streams turn-ended events as Server-Sent Events.
 // Each event is a JSON turnEvent. The connection stays open until the
 // client disconnects; the subscriber channel is closed on cleanup so
-// pollWdSessions stops blasting it.
+// the Rex client stops sending to it.
 //
 // Subscribers connect from the desktop client to auto-pull a repo
 // when its agent finishes a turn. Browsers could also subscribe to
@@ -898,7 +755,7 @@ type paneInputRequest struct {
 	Text   string `json:"text,omitempty"`
 }
 
-// handlePaneInput sends a single key (`key`, named as tmux names it)
+// handlePaneInput sends a single key (`key`, one of allowedPaneKeys)
 // or a freeform message followed by Enter (`text`) to a pane. It's the back-end for the
 // stream page's footer toolbar so the reviewer can drive the agent's
 // TUI session — answer follow-up prompts, scroll history, kick off a
@@ -1174,7 +1031,7 @@ func handleCommentsSend(w http.ResponseWriter, r *http.Request) {
 }
 
 // handlePaneStream serves a Server-Sent Events stream of snapshots of
-// paneID, a Rex block or a tmux pane. The browser opens it after a
+// paneID, a Rex block. The browser opens it after a
 // successful send so the reviewer can watch the agent's output without
 // switching to a terminal. There's no idle detection — the browser
 // closes the stream when the user clicks "stop" (or navigates away, which cancels
@@ -1248,41 +1105,29 @@ func handlePaneStream(w http.ResponseWriter, r *http.Request) {
 	// which would be painful over mobile.
 	//
 	// Cadence is leading-edge throttled. The pane is "dirty" when it may
-	// have changed: a Rex pane says so itself (its data stream carries
-	// output), a tmux pane is polled every streamPollInterval. A dirty
+	// have changed: Rex says so (its data stream carries output). A dirty
 	// pane is captured at once if at least streamEmitMinInterval has
 	// passed since the previous emit, and otherwise when it has. After
 	// an idle stretch the first new content goes out almost immediately;
 	// under sustained activity (the agent's spinners / typing) emits fire
 	// at a steady ~750 ms cadence so mobile clients don't pay for every
-	// cursor blink. An idle Rex pane costs nothing.
+	// cursor blink. An idle pane costs nothing.
 	//
 	// The capture includes the whole scrollback, so the reviewer sees
 	// all the output the agent has produced, not only the visible area.
-	const (
-		streamPollInterval    = 250 * time.Millisecond
-		streamEmitMinInterval = 750 * time.Millisecond
-	)
-	var changes <-chan struct{}
-	var poll <-chan time.Time
-	if sessionID, blockID, ok := parseRexPaneID(paneID); ok {
-		if rexc == nil {
-			send(map[string]string{"error": "rex is not available"})
-			return
-		}
-		ch, stop := rexc.watchBlock(sessionID, blockID)
-		defer stop()
-		changes = ch
-		// A slow safety poll, in case a change signal is lost while the
-		// data connection reconnects.
-		t := time.NewTicker(10 * time.Second)
-		defer t.Stop()
-		poll = t.C
-	} else {
-		t := time.NewTicker(streamPollInterval)
-		defer t.Stop()
-		poll = t.C
+	const streamEmitMinInterval = 750 * time.Millisecond
+	sessionID, blockID, ok := parseRexPaneID(paneID)
+	if !ok {
+		send(map[string]string{"error": "not a Rex pane"})
+		return
 	}
+	changes, stop := rexc.watchBlock(sessionID, blockID)
+	defer stop()
+	// A slow safety poll, in case a change signal is lost while the
+	// data connection reconnects.
+	pollTicker := time.NewTicker(10 * time.Second)
+	defer pollTicker.Stop()
+	poll := pollTicker.C
 	var lastRaw string
 	var lastSent []string
 	var lastEmit time.Time
@@ -1362,11 +1207,14 @@ func handlePaneStream(w http.ResponseWriter, r *http.Request) {
 	sendMeta := func() bool {
 		target, ok, changed := statsManager.Watch(repostats.Kind(metaRef.kind), metaRef.name)
 		metaChanged = changed
-		prChanged = prs.changes()
+		prChanged = prChanges()
 		if !ok || target.Branch == "" {
 			return true
 		}
-		pr := prs.lookupOne(ctx, target.Path, target.Branch)
+		var pr *prs.PR
+		if prTracker != nil {
+			pr = prTracker.LookupOne(ctx, targetPRQuery(target))
+		}
 		meta := headMetaHTML(target.Branch, pr, summaryHTML(target.AllChanges))
 		if meta == lastMeta {
 			return true
@@ -1460,9 +1308,7 @@ func streamDelta(old, new []string) (drop, keep int, appendLines []string) {
 // creating both session and agent process on first call. The session is
 // named `<slug>-wd` (or `<slug>-wd<n>` for n > 1, see
 // checkoutSessionName) so it's easy to spot in a session list and won't
-// collide with the user's own sessions. An existing session can be in
-// Rex or, if it started before webdiff moved to Rex, in tmux. New
-// sessions start in Rex unless rexSpawn is off.
+// collide with the user's own sessions. The sessions are in Rex.
 //
 // agentID selects which agent to spawn (see resolveAgent); it only
 // matters on the creating call, since an existing session is already
@@ -1476,13 +1322,6 @@ func ensureAgentSession(ctx context.Context, repoPath string, n int, agentID, pi
 	recordRepoSession(name, repoPath)
 	if s, ok := rexc.sessionByLabel(name); ok {
 		return Pane{ID: rexPaneID(s.ID, s.Agent), Label: name}, nil
-	}
-	if sessionExists(ctx, name) {
-		// A tmux session from before the move to Rex. It already runs
-		// its agent, so the agent arguments are used only if the session
-		// ends before ensureTmuxSession looks at it.
-		wantName, wantCmd := resolveAgent(agentID)
-		return ensureTmuxSession(ctx, name, repoPath, wantName, wantCmd, nil)
 	}
 	// A restart recorded the size of the session it killed.
 	var size *rexTermSize
@@ -1501,118 +1340,15 @@ func ensureAgentSession(ctx context.Context, repoPath string, n int, agentID, pi
 	} else {
 		piSession = ""
 	}
-	var pane Pane
-	if rexSpawn {
-		s, err := rexc.createAgentSession(ctx, name, sessionLabel(wantName, repoPath, n), repoPath, wantName, wantName, wantCmd, size)
-		if err != nil {
-			return Pane{}, err
-		}
-		pane = Pane{ID: rexPaneID(s.ID, s.Agent), Label: name + " (just spawned)"}
-	} else {
-		p, err := ensureTmuxSession(ctx, name, repoPath, wantName, wantCmd, size)
-		if err != nil {
-			return Pane{}, err
-		}
-		pane = p
+	s, err := rexc.createAgentSession(ctx, name, sessionLabel(wantName, repoPath, n), repoPath, wantName, wantName, wantCmd, size)
+	if err != nil {
+		return Pane{}, err
 	}
+	pane := Pane{ID: rexPaneID(s.ID, s.Agent), Label: name + " (just spawned)"}
 	if piSession != "" {
 		recordPiSession(ctx, name, piSession)
 	}
 	return pane, nil
-}
-
-// ensureTmuxSession is ensureAgentSession for tmux. When the session
-// already exists it looks up its initial pane (window 0, pane 0):
-// webdiff always puts the agent there, and ignoring later splits the
-// user might have made keeps the behaviour predictable. If size is not
-// nil, a new session starts at that size.
-func ensureTmuxSession(ctx context.Context, name, repoPath, wantName, wantCmd string, size *rexTermSize) (Pane, error) {
-	if sessionExists(ctx, name) {
-		out, err := tmuxOut(ctx, "display", "-t", name+":0.0", "-p", "#{pane_id}")
-		if err != nil {
-			return Pane{}, fmt.Errorf("tmux display: %w", err)
-		}
-		return Pane{ID: strings.TrimSpace(out), Label: name}, nil
-	}
-
-	// `bash -lc <cmd>` (rather than execing the agent directly) so
-	// the new pane picks up the user's login PATH — the agent binary
-	// typically lives in ~/.local/bin which isn't on the systemd unit's
-	// inherited PATH. The command is passed as a single string so any
-	// flags configured by the operator are honoured. `-c repoPath` so
-	// the agent starts already cd'd to the repo.
-	//
-	// history-limit is fixed per-window at window creation time, so we
-	// spawn a throwaway bash window 0 just to anchor the session, bump
-	// the session's history-limit, then open the real agent window
-	// (which inherits the new limit). kill-window + move-window
-	// relocates the agent back to :0.0 so everything downstream can
-	// keep assuming that target.
-	args := []string{"new-session", "-d", "-s", name, "-c", repoPath}
-	if size != nil && size.Columns > 0 && size.Rows > 0 {
-		args = append(args, "-x", strconv.Itoa(size.Columns), "-y", strconv.Itoa(size.Rows))
-	}
-	args = append(args, "bash")
-	if _, err := tmuxOut(ctx, args...); err != nil {
-		return Pane{}, fmt.Errorf("tmux new-session: %w", err)
-	}
-	if _, err := tmuxOut(ctx, "set-option", "-t", name, "history-limit", "100000"); err != nil {
-		return Pane{}, fmt.Errorf("tmux set-option history-limit: %w", err)
-	}
-	out, err := tmuxOut(ctx, "new-window", "-t", name, "-c", repoPath, "-P", "-F", "#{pane_id}", "bash", "-lc", wantCmd)
-	if err != nil {
-		return Pane{}, fmt.Errorf("tmux new-window: %w", err)
-	}
-	paneID := strings.TrimSpace(out)
-	if paneID == "" {
-		return Pane{}, errors.New("tmux didn't return a pane id")
-	}
-	if _, err := tmuxOut(ctx, "kill-window", "-t", name+":0"); err != nil {
-		return Pane{}, fmt.Errorf("tmux kill-window: %w", err)
-	}
-	if _, err := tmuxOut(ctx, "move-window", "-s", name+":1", "-t", name+":0"); err != nil {
-		return Pane{}, fmt.Errorf("tmux move-window: %w", err)
-	}
-
-	// Wait until pane_current_command matches the agent's binary name
-	// (the first token of its command) AND the pane content has been
-	// visually stable for stableFor. The TUI plays an animated banner
-	// while initialising; the static input prompt that follows is the
-	// reliable signal that it's ready to receive bracketed paste.
-	// Polling at 50 ms gives us ~6 checks per stable window without
-	// hammering tmux.
-	const (
-		pollInterval = 50 * time.Millisecond
-		stableFor    = 300 * time.Millisecond
-	)
-	deadline := time.Now().Add(15 * time.Second)
-	var lastPane string
-	var stableAt time.Time
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			return Pane{}, ctx.Err()
-		default:
-		}
-		cmd, err := tmuxOut(ctx, "display", "-t", paneID, "-p", "#{pane_current_command}")
-		if err != nil || strings.TrimSpace(cmd) != wantName {
-			time.Sleep(pollInterval)
-			continue
-		}
-		content, err := tmuxOut(ctx, "capture-pane", "-p", "-t", paneID)
-		if err != nil {
-			time.Sleep(pollInterval)
-			continue
-		}
-		if content != lastPane {
-			lastPane = content
-			stableAt = time.Now()
-		} else if !stableAt.IsZero() && time.Since(stableAt) >= stableFor {
-			return Pane{ID: paneID, Label: name + " (just spawned)"}, nil
-		}
-		time.Sleep(pollInterval)
-	}
-	return Pane{}, fmt.Errorf("%s didn't start within 15 s", wantName)
 }
 
 // handleStartSession ensures an agent session of the ref exists, then
@@ -1696,56 +1432,21 @@ func resumablePiSession(histID string, ref repoRef) (piSession string, n, status
 // id for session n of the repo if it already exists. Returns
 // zero values when the session hasn't been spawned yet (the diff page
 // hides the stream link in that case — readers don't need a "stream"
-// link before there's anything to stream). Failures past existence (the
-// display lookup erroring out) are also reported as not-running so a
-// transient tmux hiccup just removes the link rather than breaking page
-// render.
+// link before there's anything to stream).
 func repoStreamPane(ctx context.Context, repoPath string, n int) (paneID, label, agentID string) {
 	name := checkoutSessionName(repoPath, n)
 	if s, ok := rexc.sessionByLabel(name); ok {
 		return rexPaneID(s.ID, s.Agent), name, agentFromLabel(s.AgentLabel)
 	}
-	if !sessionExists(ctx, name) {
-		return "", "", ""
-	}
-	out, err := tmuxOut(ctx, "display", "-t", name+":0.0", "-p", "#{pane_id}\t#{pane_start_command}")
-	if err != nil {
-		return "", "", ""
-	}
-	id, start, _ := strings.Cut(strings.TrimSpace(out), "\t")
-	return id, name, agentFromStartCommand(start)
-}
-
-// agentFromStartCommand extracts the agent id from a pane's
-// pane_start_command, which for a webdiff-spawned pane is the
-// `bash -lc <cmd>` wrapper ensureAgentSession used. Returns "" when the
-// command names something we don't recognise — a user's own pane, or a
-// session left over from a differently configured -agent flag — so
-// callers fall back to the default rather than showing a bogus label.
-func agentFromStartCommand(start string) string {
-	cmd := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(start), "bash -lc "))
-	if cmd == "" {
-		return ""
-	}
-	// Compare against the whole command so an -agent value carrying
-	// flags still matches, then fall back to its first token, which is
-	// what a knownAgents id is.
-	if cmd == agentCmd {
-		return agentName
-	}
-	name, _, _ := strings.Cut(cmd, " ")
-	if _, ok := knownAgents[name]; ok {
-		return name
-	}
-	return ""
+	return "", "", ""
 }
 
 // repoSessionName derives the name of session 1 of a repo path (see
 // checkoutSessionName for the other sessions). The
-// slug gives something readable in `tmux list-sessions` and the `-wd`
+// slug gives something readable in a session list and the `-wd`
 // suffix scopes it to this tool without burying the repo name at the
-// end of a long prefix. Characters tmux disallows in session names
-// (`.`, `:`) are squashed to dashes.
+// end of a long prefix. `.`, `:` and spaces are squashed to dashes, so
+// that the name is also a valid part of a history id.
 func repoSessionName(repoPath string) string {
 	base := worktreeSlug(repoPath)
 	if base == "" || base == "." || base == "/" {
@@ -1771,29 +1472,22 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// SessionPane is one tmux pane enriched with the session it belongs
-// to and the command/title it's currently running. Used by the root
-// listing to surface every tmux pane as a clickable jump-into-stream
-// row, independent of the review-comment send flow.
+// SessionPane is one Rex terminal block enriched with the session it
+// belongs to and the command/title it's currently running. Used by the
+// root listing to surface every terminal as a clickable
+// jump-into-stream row, independent of the review-comment send flow.
 type SessionPane struct {
-	Session  string // session name, e.g. "claude"
-	Index    string // window.pane index within the session, e.g. "0.1"
-	PaneID   string // tmux pane id, e.g. "%23", or a rexPaneID
-	Command  string // pane_current_command, e.g. "claude" or "vim"
-	Title    string // pane_title; only meaningful when distinct from Command
-	LastUsed int64  // window_activity unix seconds; 0 if unknown
+	Session  string // session label, e.g. "corp-fix-x-wd"
+	Index    string // window.block index within the session, e.g. "0.1"
+	PaneID   string // a rexPaneID
+	Command  string // the foreground process, e.g. "claude" or "vim"
+	Title    string // terminal title; only meaningful when distinct from Command
+	LastUsed int64  // unix seconds of the last activity; 0 if unknown
 }
 
-// listAllPanes returns every Rex block and tmux pane on the host,
-// ordered by most recent activity. Used by the root listing's
-// "sessions" section to surface every terminal, independent of any
-// webdiff-managed session.
-//
-// LastUsed comes from `window_activity` rather than `pane_last_used`:
-// the latter would be per-pane but only landed in tmux 3.5, and we want
-// to keep working on the 3.x line that ships with current LTS distros.
-// window_activity updates on any pane activity in the window, which is
-// close enough for the at-a-glance "when was something happening here".
+// listAllPanes returns every Rex terminal block on the host, ordered by
+// most recent activity. Used by the root listing's "sessions" section to
+// surface every terminal, independent of any webdiff-managed session.
 func listAllPanes(ctx context.Context) ([]SessionPane, error) {
 	var panes []SessionPane
 	for _, b := range rexc.listBlocks(ctx) {
@@ -1805,37 +1499,6 @@ func listAllPanes(ctx context.Context) ([]SessionPane, error) {
 			Title:    b.Title,
 			LastUsed: b.LastUsed,
 		})
-	}
-	out, err := tmuxOut(ctx, "list-panes", "-a", "-F",
-		"#{session_name}\t#{window_index}.#{pane_index}\t#{pane_id}\t#{pane_current_command}\t#{window_activity}\t#{pane_title}")
-	if err != nil {
-		if isTmuxDown(err) {
-			sortSessionPanes(panes)
-			return panes, nil
-		}
-		return nil, fmt.Errorf("tmux list-panes: %w", err)
-	}
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if line == "" {
-			continue
-		}
-		fields := strings.SplitN(line, "\t", 6)
-		if len(fields) < 5 {
-			continue
-		}
-		sp := SessionPane{
-			Session: fields[0],
-			Index:   fields[1],
-			PaneID:  fields[2],
-			Command: fields[3],
-		}
-		if ts, err := strconv.ParseInt(fields[4], 10, 64); err == nil {
-			sp.LastUsed = ts
-		}
-		if len(fields) == 6 {
-			sp.Title = fields[5]
-		}
-		panes = append(panes, sp)
 	}
 	sortSessionPanes(panes)
 	return panes, nil
@@ -1851,55 +1514,6 @@ func sortSessionPanes(panes []SessionPane) {
 		}
 		return panes[i].Index < panes[j].Index
 	})
-}
-
-// isTmuxDown reports whether an error from tmuxOut means the daemon
-// isn't running. tmux uses "no server running on …" or "error
-// connecting to …" depending on version; both end up as the same
-// "treat as zero panes/sessions" case for us.
-func isTmuxDown(err error) bool {
-	s := err.Error()
-	return strings.Contains(s, "no server running") || strings.Contains(s, "error connecting")
-}
-
-// sendToTmuxPane is sendToPane for a tmux pane.
-//
-// Routes through a tmux paste buffer rather than send-keys -l: tmux
-// reads the prompt from stdin (no argv limit) and `paste-buffer -p`
-// emits the start/end markers atomically. The earlier three-call
-// send-keys path could leave the pane locked in paste mode if the
-// prompt argv exceeded the kernel's MAX_ARG_STRLEN (~128 KB) — exec
-// would fail between the start marker and the end marker and the
-// agent's TUI would silently swallow every subsequent keystroke into
-// the half-open paste buffer.
-//
-// We pause between the paste and the submit Enter: agent TUIs
-// re-render after a paste, and an Enter that lands during the redraw
-// is sometimes consumed as "insert newline" rather than "submit". The
-// 100 ms wait is well below human-perceptible latency and avoids the
-// race in practice.
-func sendToTmuxPane(ctx context.Context, paneID, prompt string) error {
-	bufName := "webdiff-paste-" + strings.TrimPrefix(paneID, "%")
-	cmd := exec.CommandContext(ctx, "tmux", "load-buffer", "-b", bufName, "-")
-	cmd.Stdin = strings.NewReader(prompt)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			return fmt.Errorf("tmux load-buffer: %w", err)
-		}
-		return fmt.Errorf("tmux load-buffer: %s: %w", msg, err)
-	}
-	defer tmuxOut(context.Background(), "delete-buffer", "-b", bufName)
-	if _, err := tmuxOut(ctx, "paste-buffer", "-p", "-b", bufName, "-t", paneID); err != nil {
-		return err
-	}
-	time.Sleep(100 * time.Millisecond)
-	if _, err := tmuxOut(ctx, "send-keys", "-t", paneID, "Enter"); err != nil {
-		return err
-	}
-	return nil
 }
 
 // formatPrompt turns the per-comment tuples into a single multiline
@@ -2049,22 +1663,4 @@ func mapFilePathToWebdiff(absPath, fragment string) string {
 		return out
 	}
 	return ""
-}
-
-// tmuxOut runs `tmux <args...>` and returns combined stdout. Errors
-// include stderr text so callers can pattern-match on tmux's English
-// messages ("no server running", "can't find pane", etc).
-func tmuxOut(ctx context.Context, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "tmux", args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			return "", err
-		}
-		return "", fmt.Errorf("%s: %w", msg, err)
-	}
-	return stdout.String(), nil
 }

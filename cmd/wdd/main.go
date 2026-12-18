@@ -24,8 +24,10 @@ import (
 	"time"
 
 	"github.com/tomhjp/webdiff/internal/loopback"
+	"github.com/tomhjp/webdiff/internal/prs"
 	"github.com/tomhjp/webdiff/internal/tsauth"
 	"github.com/tomhjp/webdiff/internal/wdd"
+	"github.com/tomhjp/webdiff/internal/wdd/web"
 	"tailscale.com/client/local"
 )
 
@@ -66,6 +68,16 @@ func defaultDataDir() string {
 	return filepath.Join(home, ".local", "share", "wdd")
 }
 
+// defaultPalettePath is the palette file of webdiff,
+// ~/.config/webdiff/palette.css.
+func defaultPalettePath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "webdiff", "palette.css")
+}
+
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	sandbox := fs.String("sandbox", "", "base URL of the sandbox service, for example http://100.91.196.156:9419")
@@ -74,23 +86,58 @@ func serve(args []string) error {
 	port := fs.String("port", "", "port of the hub service on the Tailscale IPs of this node, with HTTPS from tailscale cert; needs -clients and -sandbox-node")
 	clients := fs.String("clients", "", "comma-separated stable node IDs of the client devices that can use the hub service")
 	sandboxNode := fs.String("sandbox-node", "", "stable node ID of the sandbox; wdd refuses it as a client")
+	sameNode := fs.Bool("insecure-same-node", false, "let wdd run on the sandbox node itself, for tests before there is a workstation; the sandbox can then read and change the state of wdd (docs/split/README.md, S10)")
 	devListen := fs.String("dev-listen", "", "loopback address (for example 127.0.0.1:9420) of a hub service with no TLS and no identity check, for development")
+	maintner := fs.String("maintner", "", "base URL of a maintner server (for example http://maintner.corp.ts.net) that supplies the GitHub pull request of each branch")
+	prPoll := fs.Duration("pr-poll", 15*time.Minute, "interval of the git ls-remote poll for the pull requests of repos that maintner does not watch, or of all repos with no -maintner, while a branch of the repo has a commit from the last 3 hours; 0 turns the poll off")
+	prPollIdle := fs.Duration("pr-poll-idle", 24*time.Hour, "interval of the git ls-remote poll for a repo with no commit on its branches in the last 3 hours")
+	gitProxy := fs.String("git-proxy", "", "base URL of a read-only git proxy (for example git://rogitproxy.corp.ts.net) that the pull request poll uses for private repos; it tries public GitHub first")
+	importIssues := fs.String("import-branch-issues", "", "branch-issues.json of the webdiff of before the split; wdd copies it if it has no branch issues")
+	palette := fs.String("palette", defaultPalettePath(), "CSS file of the terminal palette of the web UI (webdiff palette makes it); a missing file is no palette")
 	fs.Parse(args)
 
 	s, err := wdd.New(wdd.Config{
 		Sandbox:   *sandbox,
 		DataDir:   *dataDir,
 		GitConfig: *gitConfig,
+		PRs: prs.Config{
+			Maintner:    *maintner,
+			GitPoll:     *prPoll,
+			GitPollIdle: *prPollIdle,
+			GitProxy:    *gitProxy,
+		},
+		ImportBranchIssues: *importIssues,
 	})
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go s.Run(ctx)
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		s.Run(ctx)
+	}()
 
-	mux := http.NewServeMux()
-	mux.Handle(s.Handler())
+	// Each listener serves the web UI and the hub service. The web
+	// UI uses only the hub service, as a native client does.
+	paletteCSS, err := os.ReadFile(*palette)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("-palette: %w", err)
+	}
+	ui := web.New(web.Config{
+		Hub:        s,
+		PaletteCSS: string(paletteCSS),
+	})
+	hubPath, hubHandler := s.Handler()
+	tlsHandler, err := web.Handler(ui, hubPath, hubHandler, true)
+	if err != nil {
+		return err
+	}
+	devHandler, err := web.Handler(ui, hubPath, hubHandler, false)
+	if err != nil {
+		return err
+	}
 	errCh := make(chan error, 8)
 	var servers []*http.Server
 
@@ -118,15 +165,18 @@ func serve(args []string) error {
 			return errors.New("this node has no Tailscale IPs")
 		}
 		for _, n := range deny {
-			if st.Self.ID == n {
-				return errors.New("wdd must not run on the sandbox node")
+			if st.Self.ID == n && !*sameNode {
+				return errors.New("wdd must not run on the sandbox node (see -insecure-same-node)")
 			}
+		}
+		if *sameNode {
+			log.Printf("-insecure-same-node: wdd runs with no protection from the sandbox")
 		}
 		h := (&tsauth.Allowlist{
 			WhoIs: lc,
 			Allow: allow,
 			Name:  "hub service",
-		}).Middleware(mux)
+		}).Middleware(tlsHandler)
 		for _, ip := range st.Self.TailscaleIPs {
 			addr := net.JoinHostPort(ip.String(), *port)
 			ln, err := net.Listen("tcp", addr)
@@ -156,7 +206,7 @@ func serve(args []string) error {
 		srv := &http.Server{
 			// Only requests with a loopback Host (see package
 			// loopback).
-			Handler:           loopback.Handler(mux),
+			Handler:           loopback.Handler(devHandler),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		servers = append(servers, srv)
@@ -173,6 +223,11 @@ func serve(args []string) error {
 	}
 	for _, srv := range servers {
 		srv.Close()
+	}
+	stop()
+	select {
+	case <-runDone:
+	case <-time.After(5 * time.Second):
 	}
 	return nil
 }

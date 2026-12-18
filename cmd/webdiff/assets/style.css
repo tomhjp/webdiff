@@ -339,14 +339,14 @@ a { color: var(--accent) }
 .section-title { margin: 24px 0 0; padding: 8px 12px; color: var(--muted); font-size: 11px; font-weight: normal; text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px solid var(--border) }
 
 /* Repo rows ellipsis the dir-name because folder paths can be long
-   and the right-hand stats are short. Tmux rows are the inverse: the
+   and the right-hand stats are short. Pane rows are the inverse: the
    "session:window.pane" label is short and the identifying piece, and
    the command/title summary is the part that can grow unboundedly.
    Keep the label at its natural size, and let the summary be the one
    that shrinks and ellipses when the viewport gets narrow. */
-.tmux-row .dir-name { flex: 0 0 auto; overflow: visible; text-overflow: clip }
-.tmux-row .dir-stats { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.tmux-row .dir-branch { flex: 0 0 auto; max-width: none; overflow: visible }
+.pane-row .dir-name { flex: 0 0 auto; overflow: visible; text-overflow: clip }
+.pane-row .dir-stats { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pane-row .dir-branch { flex: 0 0 auto; max-width: none; overflow: visible }
 
 /* Home page sections are <details> so each one can collapse. Undo the
    sticky diff-file summary style: the home page has no sticky heading

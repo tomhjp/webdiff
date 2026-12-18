@@ -136,13 +136,14 @@ type SandboxServiceClient interface {
 	// It is for paths that a snapshot does not have, for example ignored
 	// files. It refuses a path that goes out of the checkout.
 	ReadPath(context.Context, *connect.Request[v1alpha1.ReadPathRequest]) (*connect.Response[v1alpha1.ReadPathResponse], error)
-	// ListSessions returns the live terminal panes: Rex blocks and tmux
-	// panes.
+	// ListSessions returns the live terminal panes: the terminal blocks
+	// of Rex.
 	ListSessions(context.Context, *connect.Request[v1alpha1.ListSessionsRequest]) (*connect.Response[v1alpha1.ListSessionsResponse], error)
 	// StartSession finds or starts an agent session of a checkout.
 	StartSession(context.Context, *connect.Request[v1alpha1.StartSessionRequest]) (*connect.Response[v1alpha1.StartSessionResponse], error)
-	// StreamPane sends the scrollback of a pane as raw lines: a reset,
-	// then deltas. It sends at most one message each 750 ms.
+	// StreamPane sends the scrollback of a pane as raw lines (the vt
+	// format of Rex): a reset, then deltas. It sends at most one message
+	// each 750 ms.
 	StreamPane(context.Context, *connect.Request[v1alpha1.StreamPaneRequest]) (*connect.ServerStreamForClient[v1alpha1.StreamPaneResponse], error)
 	// SendKey presses one key in a pane.
 	SendKey(context.Context, *connect.Request[v1alpha1.SendKeyRequest]) (*connect.Response[v1alpha1.SendKeyResponse], error)
@@ -531,13 +532,14 @@ type SandboxServiceHandler interface {
 	// It is for paths that a snapshot does not have, for example ignored
 	// files. It refuses a path that goes out of the checkout.
 	ReadPath(context.Context, *connect.Request[v1alpha1.ReadPathRequest]) (*connect.Response[v1alpha1.ReadPathResponse], error)
-	// ListSessions returns the live terminal panes: Rex blocks and tmux
-	// panes.
+	// ListSessions returns the live terminal panes: the terminal blocks
+	// of Rex.
 	ListSessions(context.Context, *connect.Request[v1alpha1.ListSessionsRequest]) (*connect.Response[v1alpha1.ListSessionsResponse], error)
 	// StartSession finds or starts an agent session of a checkout.
 	StartSession(context.Context, *connect.Request[v1alpha1.StartSessionRequest]) (*connect.Response[v1alpha1.StartSessionResponse], error)
-	// StreamPane sends the scrollback of a pane as raw lines: a reset,
-	// then deltas. It sends at most one message each 750 ms.
+	// StreamPane sends the scrollback of a pane as raw lines (the vt
+	// format of Rex): a reset, then deltas. It sends at most one message
+	// each 750 ms.
 	StreamPane(context.Context, *connect.Request[v1alpha1.StreamPaneRequest], *connect.ServerStream[v1alpha1.StreamPaneResponse]) error
 	// SendKey presses one key in a pane.
 	SendKey(context.Context, *connect.Request[v1alpha1.SendKeyRequest]) (*connect.Response[v1alpha1.SendKeyResponse], error)

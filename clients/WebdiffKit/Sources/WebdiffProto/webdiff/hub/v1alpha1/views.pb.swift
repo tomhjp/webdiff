@@ -1008,6 +1008,12 @@ public nonisolated struct HubDiffView: @unchecked Sendable {
     set {_uniqueStorage()._fullContext = newValue}
   }
 
+  /// branch_prefix is the default prefix of a new branch.
+  public var branchPrefix: String {
+    get {_storage._branchPrefix}
+    set {_uniqueStorage()._branchPrefix = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1104,6 +1110,17 @@ public nonisolated struct HubFileDiff: Sendable {
   public var removed: Int32 = 0
 
   public var lines: [HubDiffLine] = []
+
+  /// old_path is the path before the change when the change renames the
+  /// file, else "".
+  public var oldPath: String = String()
+
+  /// generated is true for a generated file: its linguist-generated
+  /// attribute is set, or it starts with a "Code generated ... DO NOT
+  /// EDIT" comment. Its lines are not rendered; GetDiff with file renders
+  /// them. The sandbox controls both signs, so a client shows that the
+  /// file is collapsed, with its line counts.
+  public var generated: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1263,6 +1280,18 @@ public nonisolated struct HubSessionView: @unchecked Sendable {
     set {_uniqueStorage()._running = newValue}
   }
 
+  /// spinning is true while the agent of the pane works.
+  public var spinning: Bool {
+    get {_storage._spinning}
+    set {_uniqueStorage()._spinning = newValue}
+  }
+
+  /// branch_prefix is the default prefix of a new branch.
+  public var branchPrefix: String {
+    get {_storage._branchPrefix}
+    set {_uniqueStorage()._branchPrefix = newValue}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1342,6 +1371,10 @@ public nonisolated struct HubFileView: Sendable {
     }
     set {content = .placeholder(newValue)}
   }
+
+  /// display_path is the path of the file or directory on the sandbox,
+  /// with "~" for the home directory.
+  public var displayPath: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2596,7 +2629,7 @@ nonisolated extension HubSessionRow: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension HubDiffView: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".DiffView"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}heading\0\u{3}head_sha\0\u{3}base_sha\0\u{3}snapshot_sha\0\u{1}choices\0\u{3}commit_sha\0\u{3}selection_reset\0\u{3}empty_message\0\u{3}commit_messages\0\u{3}working_entry\0\u{1}files\0\u{1}session\0\u{3}other_sessions\0\u{1}agents\0\u{1}github\0\u{3}full_context\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}heading\0\u{3}head_sha\0\u{3}base_sha\0\u{3}snapshot_sha\0\u{1}choices\0\u{3}commit_sha\0\u{3}selection_reset\0\u{3}empty_message\0\u{3}commit_messages\0\u{3}working_entry\0\u{1}files\0\u{1}session\0\u{3}other_sessions\0\u{1}agents\0\u{1}github\0\u{3}full_context\0\u{3}branch_prefix\0")
 
   fileprivate class _StorageClass {
     var _heading: HubHeading? = nil
@@ -2615,6 +2648,7 @@ nonisolated extension HubDiffView: SwiftProtobuf.Message, SwiftProtobuf._Message
     var _agents: [String] = []
     var _github: HubGitHubTarget? = nil
     var _fullContext: Bool = false
+    var _branchPrefix: String = String()
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2641,6 +2675,7 @@ nonisolated extension HubDiffView: SwiftProtobuf.Message, SwiftProtobuf._Message
       _agents = source._agents
       _github = source._github
       _fullContext = source._fullContext
+      _branchPrefix = source._branchPrefix
     }
   }
 
@@ -2675,6 +2710,7 @@ nonisolated extension HubDiffView: SwiftProtobuf.Message, SwiftProtobuf._Message
         case 14: try { try decoder.decodeRepeatedStringField(value: &_storage._agents) }()
         case 15: try { try decoder.decodeSingularMessageField(value: &_storage._github) }()
         case 16: try { try decoder.decodeSingularBoolField(value: &_storage._fullContext) }()
+        case 17: try { try decoder.decodeSingularStringField(value: &_storage._branchPrefix) }()
         default: break
         }
       }
@@ -2735,6 +2771,9 @@ nonisolated extension HubDiffView: SwiftProtobuf.Message, SwiftProtobuf._Message
       if _storage._fullContext != false {
         try visitor.visitSingularBoolField(value: _storage._fullContext, fieldNumber: 16)
       }
+      if !_storage._branchPrefix.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._branchPrefix, fieldNumber: 17)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2760,6 +2799,7 @@ nonisolated extension HubDiffView: SwiftProtobuf.Message, SwiftProtobuf._Message
         if _storage._agents != rhs_storage._agents {return false}
         if _storage._github != rhs_storage._github {return false}
         if _storage._fullContext != rhs_storage._fullContext {return false}
+        if _storage._branchPrefix != rhs_storage._branchPrefix {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -2884,7 +2924,7 @@ nonisolated extension HubCommitMessage: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension HubFileDiff: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".FileDiff"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{1}heading\0\u{3}on_disk\0\u{3}first_changed_line\0\u{1}binary\0\u{1}added\0\u{1}removed\0\u{1}lines\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{1}heading\0\u{3}on_disk\0\u{3}first_changed_line\0\u{1}binary\0\u{1}added\0\u{1}removed\0\u{1}lines\0\u{3}old_path\0\u{1}generated\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2900,6 +2940,8 @@ nonisolated extension HubFileDiff: SwiftProtobuf.Message, SwiftProtobuf._Message
       case 6: try { try decoder.decodeSingularInt32Field(value: &self.added) }()
       case 7: try { try decoder.decodeSingularInt32Field(value: &self.removed) }()
       case 8: try { try decoder.decodeRepeatedMessageField(value: &self.lines) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self.oldPath) }()
+      case 10: try { try decoder.decodeSingularBoolField(value: &self.generated) }()
       default: break
       }
     }
@@ -2930,6 +2972,12 @@ nonisolated extension HubFileDiff: SwiftProtobuf.Message, SwiftProtobuf._Message
     if !self.lines.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.lines, fieldNumber: 8)
     }
+    if !self.oldPath.isEmpty {
+      try visitor.visitSingularStringField(value: self.oldPath, fieldNumber: 9)
+    }
+    if self.generated != false {
+      try visitor.visitSingularBoolField(value: self.generated, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2942,6 +2990,8 @@ nonisolated extension HubFileDiff: SwiftProtobuf.Message, SwiftProtobuf._Message
     if lhs.added != rhs.added {return false}
     if lhs.removed != rhs.removed {return false}
     if lhs.lines != rhs.lines {return false}
+    if lhs.oldPath != rhs.oldPath {return false}
+    if lhs.generated != rhs.generated {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -3103,7 +3153,7 @@ nonisolated extension HubGitHubTarget: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension HubSessionView: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SessionView"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}heading\0\u{3}pane_id\0\u{1}session\0\u{1}agent\0\u{1}managed\0\u{1}n\0\u{1}tag\0\u{3}other_sessions\0\u{1}agents\0\u{1}running\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}heading\0\u{3}pane_id\0\u{1}session\0\u{1}agent\0\u{1}managed\0\u{1}n\0\u{1}tag\0\u{3}other_sessions\0\u{1}agents\0\u{1}running\0\u{1}spinning\0\u{3}branch_prefix\0")
 
   fileprivate class _StorageClass {
     var _heading: HubHeading? = nil
@@ -3116,6 +3166,8 @@ nonisolated extension HubSessionView: SwiftProtobuf.Message, SwiftProtobuf._Mess
     var _otherSessions: [HubSessionRow] = []
     var _agents: [String] = []
     var _running: Bool = false
+    var _spinning: Bool = false
+    var _branchPrefix: String = String()
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -3136,6 +3188,8 @@ nonisolated extension HubSessionView: SwiftProtobuf.Message, SwiftProtobuf._Mess
       _otherSessions = source._otherSessions
       _agents = source._agents
       _running = source._running
+      _spinning = source._spinning
+      _branchPrefix = source._branchPrefix
     }
   }
 
@@ -3164,6 +3218,8 @@ nonisolated extension HubSessionView: SwiftProtobuf.Message, SwiftProtobuf._Mess
         case 8: try { try decoder.decodeRepeatedMessageField(value: &_storage._otherSessions) }()
         case 9: try { try decoder.decodeRepeatedStringField(value: &_storage._agents) }()
         case 10: try { try decoder.decodeSingularBoolField(value: &_storage._running) }()
+        case 11: try { try decoder.decodeSingularBoolField(value: &_storage._spinning) }()
+        case 12: try { try decoder.decodeSingularStringField(value: &_storage._branchPrefix) }()
         default: break
         }
       }
@@ -3206,6 +3262,12 @@ nonisolated extension HubSessionView: SwiftProtobuf.Message, SwiftProtobuf._Mess
       if _storage._running != false {
         try visitor.visitSingularBoolField(value: _storage._running, fieldNumber: 10)
       }
+      if _storage._spinning != false {
+        try visitor.visitSingularBoolField(value: _storage._spinning, fieldNumber: 11)
+      }
+      if !_storage._branchPrefix.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._branchPrefix, fieldNumber: 12)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -3225,6 +3287,8 @@ nonisolated extension HubSessionView: SwiftProtobuf.Message, SwiftProtobuf._Mess
         if _storage._otherSessions != rhs_storage._otherSessions {return false}
         if _storage._agents != rhs_storage._agents {return false}
         if _storage._running != rhs_storage._running {return false}
+        if _storage._spinning != rhs_storage._spinning {return false}
+        if _storage._branchPrefix != rhs_storage._branchPrefix {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -3281,7 +3345,7 @@ nonisolated extension HubTerminalRows: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension HubFileView: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".FileView"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ref\0\u{1}path\0\u{1}directory\0\u{1}text\0\u{1}markdown\0\u{1}placeholder\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ref\0\u{1}path\0\u{1}directory\0\u{1}text\0\u{1}markdown\0\u{1}placeholder\0\u{3}display_path\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -3338,6 +3402,7 @@ nonisolated extension HubFileView: SwiftProtobuf.Message, SwiftProtobuf._Message
           self.content = .placeholder(v)
         }
       }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.displayPath) }()
       default: break
       }
     }
@@ -3373,6 +3438,9 @@ nonisolated extension HubFileView: SwiftProtobuf.Message, SwiftProtobuf._Message
     }()
     case nil: break
     }
+    if !self.displayPath.isEmpty {
+      try visitor.visitSingularStringField(value: self.displayPath, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -3380,6 +3448,7 @@ nonisolated extension HubFileView: SwiftProtobuf.Message, SwiftProtobuf._Message
     if lhs._ref != rhs._ref {return false}
     if lhs.path != rhs.path {return false}
     if lhs.content != rhs.content {return false}
+    if lhs.displayPath != rhs.displayPath {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -42,15 +42,16 @@ service SandboxService {
   // files. It refuses a path that goes out of the checkout.
   rpc ReadPath(ReadPathRequest) returns (ReadPathResponse);
 
-  // ListSessions returns the live terminal panes: Rex blocks and tmux
-  // panes.
+  // ListSessions returns the live terminal panes: the terminal blocks
+  // of Rex.
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
 
   // StartSession finds or starts an agent session of a checkout.
   rpc StartSession(StartSessionRequest) returns (StartSessionResponse);
 
-  // StreamPane sends the scrollback of a pane as raw lines: a reset,
-  // then deltas. It sends at most one message each 750 ms.
+  // StreamPane sends the scrollback of a pane as raw lines (the vt
+  // format of Rex): a reset, then deltas. It sends at most one message
+  // each 750 ms.
   rpc StreamPane(StreamPaneRequest) returns (stream StreamPaneResponse);
 
   // SendKey presses one key in a pane.
@@ -208,6 +209,13 @@ message Commit {
   string sha = 1;
   string subject = 2;
   Summary summary = 3;
+  // committed is the committer date. wdd polls GitHub more frequently
+  // for a branch with a recent commit.
+  google.protobuf.Timestamp committed = 4;
+  // issue_lines are the lines of the message that can name GitHub
+  // issues, for example "Updates #123", at most 10. wdd parses them
+  // again (package prs).
+  repeated string issue_lines = 5;
 }
 
 message Remote {
@@ -326,13 +334,13 @@ message ListSessionsResponse {
   repeated Pane panes = 1;
 }
 
-// Pane is one live Rex block or tmux pane.
+// Pane is one live terminal block of Rex.
 message Pane {
-  // id is a tmux pane id ("%23") or a Rex id ("<session>/<block>").
+  // id is a Rex id ("<session>/<block>").
   string id = 1;
   // session is the session name, for example "corp-fix-x-wd2".
   string session = 2;
-  // index is "window.pane" for tmux, or the block index for Rex.
+  // index is "<window>.<block>", from 0.
   string index = 3;
   // command is the running command, for example "pi".
   string command = 4;
@@ -379,7 +387,8 @@ message StreamPaneRequest {
 
 // StreamPaneResponse changes the lines that wdd has to the lines of
 // the pane: new = old[drop : drop+keep] + append. Each line is raw
-// terminal output with SGR escapes, without the newline.
+// terminal output with SGR escapes, without the newline. Each line is
+// complete: its styles do not continue on the next line.
 message StreamPaneResponse {
   // reset tells wdd to drop all its lines first.
   bool reset = 1;
@@ -436,7 +445,7 @@ message ResizePaneRequest {
 }
 
 message ResizePaneResponse {
-  // resized is false for a tmux pane, which webdiff does not resize.
+  // resized tells that webdiff resized the pane.
   bool resized = 1;
   int32 columns = 2;
   int32 rows = 3;

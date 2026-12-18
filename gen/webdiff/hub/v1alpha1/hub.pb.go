@@ -851,7 +851,10 @@ type GetDiffRequest struct {
 	N int32 `protobuf:"varint,6,opt,name=n,proto3" json:"n,omitempty"`
 	// agent is the agent for the start button when session n does not
 	// run.
-	Agent         string `protobuf:"bytes,7,opt,name=agent,proto3" json:"agent,omitempty"`
+	Agent string `protobuf:"bytes,7,opt,name=agent,proto3" json:"agent,omitempty"`
+	// file selects one file of the diff: the view has only that file, and
+	// its lines are rendered also if it is generated.
+	File          string `protobuf:"bytes,8,opt,name=file,proto3" json:"file,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -942,6 +945,13 @@ func (x *GetDiffRequest) GetN() int32 {
 func (x *GetDiffRequest) GetAgent() string {
 	if x != nil {
 		return x.Agent
+	}
+	return ""
+}
+
+func (x *GetDiffRequest) GetFile() string {
+	if x != nil {
+		return x.File
 	}
 	return ""
 }
@@ -3919,7 +3929,7 @@ const file_webdiff_hub_v1alpha1_hub_proto_rawDesc = "" +
 	"\tconnected\x18\x01 \x01(\bR\tconnected\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\"'\n" +
 	"\tSelection\x12\x1a\n" +
-	"\bexcluded\x18\x01 \x03(\tR\bexcluded\"\x90\x02\n" +
+	"\bexcluded\x18\x01 \x03(\tR\bexcluded\"\xa4\x02\n" +
 	"\x0eGetDiffRequest\x123\n" +
 	"\x03ref\x18\x01 \x01(\v2!.webdiff.hub.v1alpha1.CheckoutRefR\x03ref\x12?\n" +
 	"\tselection\x18\x02 \x01(\v2\x1f.webdiff.hub.v1alpha1.SelectionH\x00R\tselection\x12\x1f\n" +
@@ -3928,7 +3938,8 @@ const file_webdiff_hub_v1alpha1_hub_proto_rawDesc = "" +
 	"\ffull_context\x18\x04 \x01(\bR\vfullContext\x12\x18\n" +
 	"\acolumns\x18\x05 \x01(\x05R\acolumns\x12\f\n" +
 	"\x01n\x18\x06 \x01(\x05R\x01n\x12\x14\n" +
-	"\x05agent\x18\a \x01(\tR\x05agentB\x06\n" +
+	"\x05agent\x18\a \x01(\tR\x05agent\x12\x12\n" +
+	"\x04file\x18\b \x01(\tR\x04fileB\x06\n" +
 	"\x04view\"E\n" +
 	"\x0fGetDiffResponse\x122\n" +
 	"\x04diff\x18\x01 \x01(\v2\x1e.webdiff.hub.v1alpha1.DiffViewR\x04diff\"\x8a\x01\n" +

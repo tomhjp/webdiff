@@ -35,8 +35,8 @@ func sessionLabel(agent, dir string, n int) string {
 // relabelAgentWindow sets the agent window label of the running Rex
 // session to the sessionLabel for dir. The worktree rename calls it when
 // the directory moves. New sessions get the label from
-// createAgentSession. It does nothing for a tmux session, and only logs a
-// failure: the label is not worth a failed rename.
+// createAgentSession. It does nothing for a session that Rex does not
+// have, and only logs a failure: the label is not worth a failed rename.
 func relabelAgentWindow(ctx context.Context, session, dir string) {
 	s, ok := rexc.sessionByLabel(session)
 	if !ok {

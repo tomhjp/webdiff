@@ -40,8 +40,8 @@ func TestWriteDirGroupNestsSessions(t *testing.T) {
 	got := b.String()
 	for _, want := range []string{
 		`<div class="dir-group"><div class="dir-row-wrap">`,
-		`<a class="dir-row tmux-row session-row" href="/pane?paneID=%251" title="corp-foo-wd:0.0" data-session="corp-foo-wd"><span class="dir-name">pi · working</span><span class="dir-branch">now</span></a>`,
-		`<a class="dir-row tmux-row session-row session-stopped" href="/history/1-corp-foo-wd" title="corp-foo-wd"><span class="dir-name">stopped</span><span class="dir-branch">2h</span></a></div>`,
+		`<a class="dir-row pane-row session-row" href="/pane?paneID=%251" title="corp-foo-wd:0.0" data-session="corp-foo-wd"><span class="dir-name">pi · working</span><span class="dir-branch">now</span></a>`,
+		`<a class="dir-row pane-row session-row session-stopped" href="/history/1-corp-foo-wd" title="corp-foo-wd"><span class="dir-name">stopped</span><span class="dir-branch">2h</span></a></div>`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("writeDirGroup output does not contain\n%s\ngot:\n%s", want, got)
@@ -60,7 +60,7 @@ func TestWriteSessionRowOther(t *testing.T) {
 		When:    "1d",
 		Stopped: true,
 	}, false)
-	want := `<a class="dir-row tmux-row session-stopped" href="/history/1-scratch-wd" title="scratch-wd"><span class="dir-name">scratch-wd</span><span class="dir-stats">stopped · main</span><span class="dir-branch">1d</span></a>`
+	want := `<a class="dir-row pane-row session-stopped" href="/history/1-scratch-wd" title="scratch-wd"><span class="dir-name">scratch-wd</span><span class="dir-stats">stopped · main</span><span class="dir-branch">1d</span></a>`
 	if got := b.String(); got != want {
 		t.Errorf("writeSessionRow =\n%s\nwant:\n%s", got, want)
 	}

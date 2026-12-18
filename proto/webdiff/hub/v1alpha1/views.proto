@@ -279,6 +279,8 @@ message DiffView {
   // Mac uses it for aix push and aix review.
   GitHubTarget github = 15;
   bool full_context = 16;
+  // branch_prefix is the default prefix of a new branch.
+  string branch_prefix = 17;
 }
 
 // ChangeChoice is one choice of the changes picker.
@@ -316,6 +318,15 @@ message FileDiff {
   int32 added = 6;
   int32 removed = 7;
   repeated DiffLine lines = 8;
+  // old_path is the path before the change when the change renames the
+  // file, else "".
+  string old_path = 9;
+  // generated is true for a generated file: its linguist-generated
+  // attribute is set, or it starts with a "Code generated ... DO NOT
+  // EDIT" comment. Its lines are not rendered; GetDiff with file renders
+  // them. The sandbox controls both signs, so a client shows that the
+  // file is collapsed, with its line counts.
+  bool generated = 10;
 }
 
 enum DiffLineKind {
@@ -381,6 +392,10 @@ message SessionView {
   // running is false if session n of the checkout does not run. Then the
   // client can start it.
   bool running = 10;
+  // spinning is true while the agent of the pane works.
+  bool spinning = 11;
+  // branch_prefix is the default prefix of a new branch.
+  string branch_prefix = 12;
 }
 
 // TerminalRows changes the rows that the client has:
@@ -404,6 +419,9 @@ message FileView {
     // placeholder is a message for a binary or large file.
     string placeholder = 6;
   }
+  // display_path is the path of the file or directory on the sandbox,
+  // with "~" for the home directory.
+  string display_path = 7;
 }
 
 message DirectoryListing {

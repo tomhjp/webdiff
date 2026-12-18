@@ -668,10 +668,17 @@ func (x *Checkout) GetExportRepo() string {
 }
 
 type Commit struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Sha           string                 `protobuf:"bytes,1,opt,name=sha,proto3" json:"sha,omitempty"`
-	Subject       string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
-	Summary       *Summary               `protobuf:"bytes,3,opt,name=summary,proto3" json:"summary,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Sha     string                 `protobuf:"bytes,1,opt,name=sha,proto3" json:"sha,omitempty"`
+	Subject string                 `protobuf:"bytes,2,opt,name=subject,proto3" json:"subject,omitempty"`
+	Summary *Summary               `protobuf:"bytes,3,opt,name=summary,proto3" json:"summary,omitempty"`
+	// committed is the committer date. wdd polls GitHub more frequently
+	// for a branch with a recent commit.
+	Committed *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=committed,proto3" json:"committed,omitempty"`
+	// issue_lines are the lines of the message that can name GitHub
+	// issues, for example "Updates #123", at most 10. wdd parses them
+	// again (package prs).
+	IssueLines    []string `protobuf:"bytes,5,rep,name=issue_lines,json=issueLines,proto3" json:"issue_lines,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -723,6 +730,20 @@ func (x *Commit) GetSubject() string {
 func (x *Commit) GetSummary() *Summary {
 	if x != nil {
 		return x.Summary
+	}
+	return nil
+}
+
+func (x *Commit) GetCommitted() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Committed
+	}
+	return nil
+}
+
+func (x *Commit) GetIssueLines() []string {
+	if x != nil {
+		return x.IssueLines
 	}
 	return nil
 }
@@ -1864,14 +1885,14 @@ func (x *ListSessionsResponse) GetPanes() []*Pane {
 	return nil
 }
 
-// Pane is one live Rex block or tmux pane.
+// Pane is one live terminal block of Rex.
 type Pane struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// id is a tmux pane id ("%23") or a Rex id ("<session>/<block>").
+	// id is a Rex id ("<session>/<block>").
 	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// session is the session name, for example "corp-fix-x-wd2".
 	Session string `protobuf:"bytes,2,opt,name=session,proto3" json:"session,omitempty"`
-	// index is "window.pane" for tmux, or the block index for Rex.
+	// index is "<window>.<block>", from 0.
 	Index string `protobuf:"bytes,3,opt,name=index,proto3" json:"index,omitempty"`
 	// command is the running command, for example "pi".
 	Command  string                 `protobuf:"bytes,4,opt,name=command,proto3" json:"command,omitempty"`
@@ -2203,7 +2224,8 @@ func (x *StreamPaneRequest) GetPaneId() string {
 
 // StreamPaneResponse changes the lines that wdd has to the lines of
 // the pane: new = old[drop : drop+keep] + append. Each line is raw
-// terminal output with SGR escapes, without the newline.
+// terminal output with SGR escapes, without the newline. Each line is
+// complete: its styles do not continue on the next line.
 type StreamPaneResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// reset tells wdd to drop all its lines first.
@@ -2640,7 +2662,7 @@ func (x *ResizePaneRequest) GetCellHeightPx() int32 {
 
 type ResizePaneResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// resized is false for a tmux pane, which webdiff does not resize.
+	// resized tells that webdiff resized the pane.
 	Resized       bool  `protobuf:"varint,1,opt,name=resized,proto3" json:"resized,omitempty"`
 	Columns       int32 `protobuf:"varint,2,opt,name=columns,proto3" json:"columns,omitempty"`
 	Rows          int32 `protobuf:"varint,3,opt,name=rows,proto3" json:"rows,omitempty"`
@@ -4350,11 +4372,14 @@ const file_webdiff_sandbox_v1alpha1_sandbox_proto_rawDesc = "" +
 	"\vmain_branch\x18\x0f \x01(\tR\n" +
 	"mainBranch\x12\x1f\n" +
 	"\vexport_repo\x18\x10 \x01(\tR\n" +
-	"exportRepo\"q\n" +
+	"exportRepo\"\xcc\x01\n" +
 	"\x06Commit\x12\x10\n" +
 	"\x03sha\x18\x01 \x01(\tR\x03sha\x12\x18\n" +
 	"\asubject\x18\x02 \x01(\tR\asubject\x12;\n" +
-	"\asummary\x18\x03 \x01(\v2!.webdiff.sandbox.v1alpha1.SummaryR\asummary\"9\n" +
+	"\asummary\x18\x03 \x01(\v2!.webdiff.sandbox.v1alpha1.SummaryR\asummary\x128\n" +
+	"\tcommitted\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\tcommitted\x12\x1f\n" +
+	"\vissue_lines\x18\x05 \x03(\tR\n" +
+	"issueLines\"9\n" +
 	"\x06Remote\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
 	"\tfetch_url\x18\x02 \x01(\tR\bfetchUrl\"\x0e\n" +
@@ -4726,102 +4751,103 @@ var file_webdiff_sandbox_v1alpha1_sandbox_proto_depIdxs = []int32{
 	3,  // 6: webdiff.sandbox.v1alpha1.Checkout.uncommitted:type_name -> webdiff.sandbox.v1alpha1.Summary
 	10, // 7: webdiff.sandbox.v1alpha1.Checkout.remotes:type_name -> webdiff.sandbox.v1alpha1.Remote
 	3,  // 8: webdiff.sandbox.v1alpha1.Commit.summary:type_name -> webdiff.sandbox.v1alpha1.Summary
-	13, // 9: webdiff.sandbox.v1alpha1.WatchResponse.hello:type_name -> webdiff.sandbox.v1alpha1.Hello
-	14, // 10: webdiff.sandbox.v1alpha1.WatchResponse.checkout_changed:type_name -> webdiff.sandbox.v1alpha1.CheckoutChanged
-	15, // 11: webdiff.sandbox.v1alpha1.WatchResponse.checkouts_changed:type_name -> webdiff.sandbox.v1alpha1.CheckoutsChanged
-	16, // 12: webdiff.sandbox.v1alpha1.WatchResponse.sessions_changed:type_name -> webdiff.sandbox.v1alpha1.SessionsChanged
-	17, // 13: webdiff.sandbox.v1alpha1.WatchResponse.turn_ended:type_name -> webdiff.sandbox.v1alpha1.TurnEnded
-	18, // 14: webdiff.sandbox.v1alpha1.WatchResponse.agent_comments_changed:type_name -> webdiff.sandbox.v1alpha1.AgentCommentsChanged
-	19, // 15: webdiff.sandbox.v1alpha1.WatchResponse.history_changed:type_name -> webdiff.sandbox.v1alpha1.HistoryChanged
-	2,  // 16: webdiff.sandbox.v1alpha1.CheckoutChanged.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 17: webdiff.sandbox.v1alpha1.TurnEnded.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	72, // 18: webdiff.sandbox.v1alpha1.TurnEnded.time:type_name -> google.protobuf.Timestamp
-	2,  // 19: webdiff.sandbox.v1alpha1.AgentCommentsChanged.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 20: webdiff.sandbox.v1alpha1.SnapshotRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	22, // 21: webdiff.sandbox.v1alpha1.SnapshotResponse.omitted:type_name -> webdiff.sandbox.v1alpha1.OmittedFile
-	2,  // 22: webdiff.sandbox.v1alpha1.ReadPathRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	25, // 23: webdiff.sandbox.v1alpha1.ReadPathResponse.directory:type_name -> webdiff.sandbox.v1alpha1.Directory
-	27, // 24: webdiff.sandbox.v1alpha1.ReadPathResponse.file:type_name -> webdiff.sandbox.v1alpha1.File
-	26, // 25: webdiff.sandbox.v1alpha1.Directory.entries:type_name -> webdiff.sandbox.v1alpha1.DirEntry
-	30, // 26: webdiff.sandbox.v1alpha1.ListSessionsResponse.panes:type_name -> webdiff.sandbox.v1alpha1.Pane
-	72, // 27: webdiff.sandbox.v1alpha1.Pane.last_used:type_name -> google.protobuf.Timestamp
-	2,  // 28: webdiff.sandbox.v1alpha1.Pane.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 29: webdiff.sandbox.v1alpha1.StartSessionRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	1,  // 30: webdiff.sandbox.v1alpha1.SendKeyRequest.key:type_name -> webdiff.sandbox.v1alpha1.Key
-	2,  // 31: webdiff.sandbox.v1alpha1.SendToCheckoutRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 32: webdiff.sandbox.v1alpha1.ListHistoryRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	51, // 33: webdiff.sandbox.v1alpha1.ListHistoryResponse.entries:type_name -> webdiff.sandbox.v1alpha1.HistoryEntry
-	2,  // 34: webdiff.sandbox.v1alpha1.HistoryEntry.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	72, // 35: webdiff.sandbox.v1alpha1.HistoryEntry.started:type_name -> google.protobuf.Timestamp
-	72, // 36: webdiff.sandbox.v1alpha1.HistoryEntry.updated:type_name -> google.protobuf.Timestamp
-	51, // 37: webdiff.sandbox.v1alpha1.GetHistoryResponse.entry:type_name -> webdiff.sandbox.v1alpha1.HistoryEntry
-	2,  // 38: webdiff.sandbox.v1alpha1.CreateWorktreeRequest.from:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 39: webdiff.sandbox.v1alpha1.CreateWorktreeResponse.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 40: webdiff.sandbox.v1alpha1.RemoveWorktreeRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 41: webdiff.sandbox.v1alpha1.RenameWorktreeRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 42: webdiff.sandbox.v1alpha1.RenameWorktreeResponse.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 43: webdiff.sandbox.v1alpha1.RewordCommitRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	71, // 44: webdiff.sandbox.v1alpha1.RewordCommitResponse.rewritten:type_name -> webdiff.sandbox.v1alpha1.RewordCommitResponse.RewrittenEntry
-	2,  // 45: webdiff.sandbox.v1alpha1.CommitWorkingTreeRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	2,  // 46: webdiff.sandbox.v1alpha1.ListAgentCommentsRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	68, // 47: webdiff.sandbox.v1alpha1.ListAgentCommentsResponse.comments:type_name -> webdiff.sandbox.v1alpha1.AgentComment
-	72, // 48: webdiff.sandbox.v1alpha1.AgentComment.created:type_name -> google.protobuf.Timestamp
-	2,  // 49: webdiff.sandbox.v1alpha1.DeleteAgentCommentsRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
-	4,  // 50: webdiff.sandbox.v1alpha1.SandboxService.GetInfo:input_type -> webdiff.sandbox.v1alpha1.GetInfoRequest
-	6,  // 51: webdiff.sandbox.v1alpha1.SandboxService.ListCheckouts:input_type -> webdiff.sandbox.v1alpha1.ListCheckoutsRequest
-	11, // 52: webdiff.sandbox.v1alpha1.SandboxService.Watch:input_type -> webdiff.sandbox.v1alpha1.WatchRequest
-	20, // 53: webdiff.sandbox.v1alpha1.SandboxService.Snapshot:input_type -> webdiff.sandbox.v1alpha1.SnapshotRequest
-	23, // 54: webdiff.sandbox.v1alpha1.SandboxService.ReadPath:input_type -> webdiff.sandbox.v1alpha1.ReadPathRequest
-	28, // 55: webdiff.sandbox.v1alpha1.SandboxService.ListSessions:input_type -> webdiff.sandbox.v1alpha1.ListSessionsRequest
-	31, // 56: webdiff.sandbox.v1alpha1.SandboxService.StartSession:input_type -> webdiff.sandbox.v1alpha1.StartSessionRequest
-	33, // 57: webdiff.sandbox.v1alpha1.SandboxService.StreamPane:input_type -> webdiff.sandbox.v1alpha1.StreamPaneRequest
-	35, // 58: webdiff.sandbox.v1alpha1.SandboxService.SendKey:input_type -> webdiff.sandbox.v1alpha1.SendKeyRequest
-	37, // 59: webdiff.sandbox.v1alpha1.SandboxService.SendText:input_type -> webdiff.sandbox.v1alpha1.SendTextRequest
-	39, // 60: webdiff.sandbox.v1alpha1.SandboxService.SendToCheckout:input_type -> webdiff.sandbox.v1alpha1.SendToCheckoutRequest
-	41, // 61: webdiff.sandbox.v1alpha1.SandboxService.ResizePane:input_type -> webdiff.sandbox.v1alpha1.ResizePaneRequest
-	43, // 62: webdiff.sandbox.v1alpha1.SandboxService.AttachFile:input_type -> webdiff.sandbox.v1alpha1.AttachFileRequest
-	45, // 63: webdiff.sandbox.v1alpha1.SandboxService.ArchivePane:input_type -> webdiff.sandbox.v1alpha1.ArchivePaneRequest
-	47, // 64: webdiff.sandbox.v1alpha1.SandboxService.StopPane:input_type -> webdiff.sandbox.v1alpha1.StopPaneRequest
-	49, // 65: webdiff.sandbox.v1alpha1.SandboxService.ListHistory:input_type -> webdiff.sandbox.v1alpha1.ListHistoryRequest
-	52, // 66: webdiff.sandbox.v1alpha1.SandboxService.GetHistory:input_type -> webdiff.sandbox.v1alpha1.GetHistoryRequest
-	54, // 67: webdiff.sandbox.v1alpha1.SandboxService.SetHistoryLive:input_type -> webdiff.sandbox.v1alpha1.SetHistoryLiveRequest
-	56, // 68: webdiff.sandbox.v1alpha1.SandboxService.CreateWorktree:input_type -> webdiff.sandbox.v1alpha1.CreateWorktreeRequest
-	58, // 69: webdiff.sandbox.v1alpha1.SandboxService.RemoveWorktree:input_type -> webdiff.sandbox.v1alpha1.RemoveWorktreeRequest
-	60, // 70: webdiff.sandbox.v1alpha1.SandboxService.RenameWorktree:input_type -> webdiff.sandbox.v1alpha1.RenameWorktreeRequest
-	62, // 71: webdiff.sandbox.v1alpha1.SandboxService.RewordCommit:input_type -> webdiff.sandbox.v1alpha1.RewordCommitRequest
-	64, // 72: webdiff.sandbox.v1alpha1.SandboxService.CommitWorkingTree:input_type -> webdiff.sandbox.v1alpha1.CommitWorkingTreeRequest
-	66, // 73: webdiff.sandbox.v1alpha1.SandboxService.ListAgentComments:input_type -> webdiff.sandbox.v1alpha1.ListAgentCommentsRequest
-	69, // 74: webdiff.sandbox.v1alpha1.SandboxService.DeleteAgentComments:input_type -> webdiff.sandbox.v1alpha1.DeleteAgentCommentsRequest
-	5,  // 75: webdiff.sandbox.v1alpha1.SandboxService.GetInfo:output_type -> webdiff.sandbox.v1alpha1.GetInfoResponse
-	7,  // 76: webdiff.sandbox.v1alpha1.SandboxService.ListCheckouts:output_type -> webdiff.sandbox.v1alpha1.ListCheckoutsResponse
-	12, // 77: webdiff.sandbox.v1alpha1.SandboxService.Watch:output_type -> webdiff.sandbox.v1alpha1.WatchResponse
-	21, // 78: webdiff.sandbox.v1alpha1.SandboxService.Snapshot:output_type -> webdiff.sandbox.v1alpha1.SnapshotResponse
-	24, // 79: webdiff.sandbox.v1alpha1.SandboxService.ReadPath:output_type -> webdiff.sandbox.v1alpha1.ReadPathResponse
-	29, // 80: webdiff.sandbox.v1alpha1.SandboxService.ListSessions:output_type -> webdiff.sandbox.v1alpha1.ListSessionsResponse
-	32, // 81: webdiff.sandbox.v1alpha1.SandboxService.StartSession:output_type -> webdiff.sandbox.v1alpha1.StartSessionResponse
-	34, // 82: webdiff.sandbox.v1alpha1.SandboxService.StreamPane:output_type -> webdiff.sandbox.v1alpha1.StreamPaneResponse
-	36, // 83: webdiff.sandbox.v1alpha1.SandboxService.SendKey:output_type -> webdiff.sandbox.v1alpha1.SendKeyResponse
-	38, // 84: webdiff.sandbox.v1alpha1.SandboxService.SendText:output_type -> webdiff.sandbox.v1alpha1.SendTextResponse
-	40, // 85: webdiff.sandbox.v1alpha1.SandboxService.SendToCheckout:output_type -> webdiff.sandbox.v1alpha1.SendToCheckoutResponse
-	42, // 86: webdiff.sandbox.v1alpha1.SandboxService.ResizePane:output_type -> webdiff.sandbox.v1alpha1.ResizePaneResponse
-	44, // 87: webdiff.sandbox.v1alpha1.SandboxService.AttachFile:output_type -> webdiff.sandbox.v1alpha1.AttachFileResponse
-	46, // 88: webdiff.sandbox.v1alpha1.SandboxService.ArchivePane:output_type -> webdiff.sandbox.v1alpha1.ArchivePaneResponse
-	48, // 89: webdiff.sandbox.v1alpha1.SandboxService.StopPane:output_type -> webdiff.sandbox.v1alpha1.StopPaneResponse
-	50, // 90: webdiff.sandbox.v1alpha1.SandboxService.ListHistory:output_type -> webdiff.sandbox.v1alpha1.ListHistoryResponse
-	53, // 91: webdiff.sandbox.v1alpha1.SandboxService.GetHistory:output_type -> webdiff.sandbox.v1alpha1.GetHistoryResponse
-	55, // 92: webdiff.sandbox.v1alpha1.SandboxService.SetHistoryLive:output_type -> webdiff.sandbox.v1alpha1.SetHistoryLiveResponse
-	57, // 93: webdiff.sandbox.v1alpha1.SandboxService.CreateWorktree:output_type -> webdiff.sandbox.v1alpha1.CreateWorktreeResponse
-	59, // 94: webdiff.sandbox.v1alpha1.SandboxService.RemoveWorktree:output_type -> webdiff.sandbox.v1alpha1.RemoveWorktreeResponse
-	61, // 95: webdiff.sandbox.v1alpha1.SandboxService.RenameWorktree:output_type -> webdiff.sandbox.v1alpha1.RenameWorktreeResponse
-	63, // 96: webdiff.sandbox.v1alpha1.SandboxService.RewordCommit:output_type -> webdiff.sandbox.v1alpha1.RewordCommitResponse
-	65, // 97: webdiff.sandbox.v1alpha1.SandboxService.CommitWorkingTree:output_type -> webdiff.sandbox.v1alpha1.CommitWorkingTreeResponse
-	67, // 98: webdiff.sandbox.v1alpha1.SandboxService.ListAgentComments:output_type -> webdiff.sandbox.v1alpha1.ListAgentCommentsResponse
-	70, // 99: webdiff.sandbox.v1alpha1.SandboxService.DeleteAgentComments:output_type -> webdiff.sandbox.v1alpha1.DeleteAgentCommentsResponse
-	75, // [75:100] is the sub-list for method output_type
-	50, // [50:75] is the sub-list for method input_type
-	50, // [50:50] is the sub-list for extension type_name
-	50, // [50:50] is the sub-list for extension extendee
-	0,  // [0:50] is the sub-list for field type_name
+	72, // 9: webdiff.sandbox.v1alpha1.Commit.committed:type_name -> google.protobuf.Timestamp
+	13, // 10: webdiff.sandbox.v1alpha1.WatchResponse.hello:type_name -> webdiff.sandbox.v1alpha1.Hello
+	14, // 11: webdiff.sandbox.v1alpha1.WatchResponse.checkout_changed:type_name -> webdiff.sandbox.v1alpha1.CheckoutChanged
+	15, // 12: webdiff.sandbox.v1alpha1.WatchResponse.checkouts_changed:type_name -> webdiff.sandbox.v1alpha1.CheckoutsChanged
+	16, // 13: webdiff.sandbox.v1alpha1.WatchResponse.sessions_changed:type_name -> webdiff.sandbox.v1alpha1.SessionsChanged
+	17, // 14: webdiff.sandbox.v1alpha1.WatchResponse.turn_ended:type_name -> webdiff.sandbox.v1alpha1.TurnEnded
+	18, // 15: webdiff.sandbox.v1alpha1.WatchResponse.agent_comments_changed:type_name -> webdiff.sandbox.v1alpha1.AgentCommentsChanged
+	19, // 16: webdiff.sandbox.v1alpha1.WatchResponse.history_changed:type_name -> webdiff.sandbox.v1alpha1.HistoryChanged
+	2,  // 17: webdiff.sandbox.v1alpha1.CheckoutChanged.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 18: webdiff.sandbox.v1alpha1.TurnEnded.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	72, // 19: webdiff.sandbox.v1alpha1.TurnEnded.time:type_name -> google.protobuf.Timestamp
+	2,  // 20: webdiff.sandbox.v1alpha1.AgentCommentsChanged.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 21: webdiff.sandbox.v1alpha1.SnapshotRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	22, // 22: webdiff.sandbox.v1alpha1.SnapshotResponse.omitted:type_name -> webdiff.sandbox.v1alpha1.OmittedFile
+	2,  // 23: webdiff.sandbox.v1alpha1.ReadPathRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	25, // 24: webdiff.sandbox.v1alpha1.ReadPathResponse.directory:type_name -> webdiff.sandbox.v1alpha1.Directory
+	27, // 25: webdiff.sandbox.v1alpha1.ReadPathResponse.file:type_name -> webdiff.sandbox.v1alpha1.File
+	26, // 26: webdiff.sandbox.v1alpha1.Directory.entries:type_name -> webdiff.sandbox.v1alpha1.DirEntry
+	30, // 27: webdiff.sandbox.v1alpha1.ListSessionsResponse.panes:type_name -> webdiff.sandbox.v1alpha1.Pane
+	72, // 28: webdiff.sandbox.v1alpha1.Pane.last_used:type_name -> google.protobuf.Timestamp
+	2,  // 29: webdiff.sandbox.v1alpha1.Pane.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 30: webdiff.sandbox.v1alpha1.StartSessionRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	1,  // 31: webdiff.sandbox.v1alpha1.SendKeyRequest.key:type_name -> webdiff.sandbox.v1alpha1.Key
+	2,  // 32: webdiff.sandbox.v1alpha1.SendToCheckoutRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 33: webdiff.sandbox.v1alpha1.ListHistoryRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	51, // 34: webdiff.sandbox.v1alpha1.ListHistoryResponse.entries:type_name -> webdiff.sandbox.v1alpha1.HistoryEntry
+	2,  // 35: webdiff.sandbox.v1alpha1.HistoryEntry.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	72, // 36: webdiff.sandbox.v1alpha1.HistoryEntry.started:type_name -> google.protobuf.Timestamp
+	72, // 37: webdiff.sandbox.v1alpha1.HistoryEntry.updated:type_name -> google.protobuf.Timestamp
+	51, // 38: webdiff.sandbox.v1alpha1.GetHistoryResponse.entry:type_name -> webdiff.sandbox.v1alpha1.HistoryEntry
+	2,  // 39: webdiff.sandbox.v1alpha1.CreateWorktreeRequest.from:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 40: webdiff.sandbox.v1alpha1.CreateWorktreeResponse.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 41: webdiff.sandbox.v1alpha1.RemoveWorktreeRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 42: webdiff.sandbox.v1alpha1.RenameWorktreeRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 43: webdiff.sandbox.v1alpha1.RenameWorktreeResponse.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 44: webdiff.sandbox.v1alpha1.RewordCommitRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	71, // 45: webdiff.sandbox.v1alpha1.RewordCommitResponse.rewritten:type_name -> webdiff.sandbox.v1alpha1.RewordCommitResponse.RewrittenEntry
+	2,  // 46: webdiff.sandbox.v1alpha1.CommitWorkingTreeRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	2,  // 47: webdiff.sandbox.v1alpha1.ListAgentCommentsRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	68, // 48: webdiff.sandbox.v1alpha1.ListAgentCommentsResponse.comments:type_name -> webdiff.sandbox.v1alpha1.AgentComment
+	72, // 49: webdiff.sandbox.v1alpha1.AgentComment.created:type_name -> google.protobuf.Timestamp
+	2,  // 50: webdiff.sandbox.v1alpha1.DeleteAgentCommentsRequest.ref:type_name -> webdiff.sandbox.v1alpha1.CheckoutRef
+	4,  // 51: webdiff.sandbox.v1alpha1.SandboxService.GetInfo:input_type -> webdiff.sandbox.v1alpha1.GetInfoRequest
+	6,  // 52: webdiff.sandbox.v1alpha1.SandboxService.ListCheckouts:input_type -> webdiff.sandbox.v1alpha1.ListCheckoutsRequest
+	11, // 53: webdiff.sandbox.v1alpha1.SandboxService.Watch:input_type -> webdiff.sandbox.v1alpha1.WatchRequest
+	20, // 54: webdiff.sandbox.v1alpha1.SandboxService.Snapshot:input_type -> webdiff.sandbox.v1alpha1.SnapshotRequest
+	23, // 55: webdiff.sandbox.v1alpha1.SandboxService.ReadPath:input_type -> webdiff.sandbox.v1alpha1.ReadPathRequest
+	28, // 56: webdiff.sandbox.v1alpha1.SandboxService.ListSessions:input_type -> webdiff.sandbox.v1alpha1.ListSessionsRequest
+	31, // 57: webdiff.sandbox.v1alpha1.SandboxService.StartSession:input_type -> webdiff.sandbox.v1alpha1.StartSessionRequest
+	33, // 58: webdiff.sandbox.v1alpha1.SandboxService.StreamPane:input_type -> webdiff.sandbox.v1alpha1.StreamPaneRequest
+	35, // 59: webdiff.sandbox.v1alpha1.SandboxService.SendKey:input_type -> webdiff.sandbox.v1alpha1.SendKeyRequest
+	37, // 60: webdiff.sandbox.v1alpha1.SandboxService.SendText:input_type -> webdiff.sandbox.v1alpha1.SendTextRequest
+	39, // 61: webdiff.sandbox.v1alpha1.SandboxService.SendToCheckout:input_type -> webdiff.sandbox.v1alpha1.SendToCheckoutRequest
+	41, // 62: webdiff.sandbox.v1alpha1.SandboxService.ResizePane:input_type -> webdiff.sandbox.v1alpha1.ResizePaneRequest
+	43, // 63: webdiff.sandbox.v1alpha1.SandboxService.AttachFile:input_type -> webdiff.sandbox.v1alpha1.AttachFileRequest
+	45, // 64: webdiff.sandbox.v1alpha1.SandboxService.ArchivePane:input_type -> webdiff.sandbox.v1alpha1.ArchivePaneRequest
+	47, // 65: webdiff.sandbox.v1alpha1.SandboxService.StopPane:input_type -> webdiff.sandbox.v1alpha1.StopPaneRequest
+	49, // 66: webdiff.sandbox.v1alpha1.SandboxService.ListHistory:input_type -> webdiff.sandbox.v1alpha1.ListHistoryRequest
+	52, // 67: webdiff.sandbox.v1alpha1.SandboxService.GetHistory:input_type -> webdiff.sandbox.v1alpha1.GetHistoryRequest
+	54, // 68: webdiff.sandbox.v1alpha1.SandboxService.SetHistoryLive:input_type -> webdiff.sandbox.v1alpha1.SetHistoryLiveRequest
+	56, // 69: webdiff.sandbox.v1alpha1.SandboxService.CreateWorktree:input_type -> webdiff.sandbox.v1alpha1.CreateWorktreeRequest
+	58, // 70: webdiff.sandbox.v1alpha1.SandboxService.RemoveWorktree:input_type -> webdiff.sandbox.v1alpha1.RemoveWorktreeRequest
+	60, // 71: webdiff.sandbox.v1alpha1.SandboxService.RenameWorktree:input_type -> webdiff.sandbox.v1alpha1.RenameWorktreeRequest
+	62, // 72: webdiff.sandbox.v1alpha1.SandboxService.RewordCommit:input_type -> webdiff.sandbox.v1alpha1.RewordCommitRequest
+	64, // 73: webdiff.sandbox.v1alpha1.SandboxService.CommitWorkingTree:input_type -> webdiff.sandbox.v1alpha1.CommitWorkingTreeRequest
+	66, // 74: webdiff.sandbox.v1alpha1.SandboxService.ListAgentComments:input_type -> webdiff.sandbox.v1alpha1.ListAgentCommentsRequest
+	69, // 75: webdiff.sandbox.v1alpha1.SandboxService.DeleteAgentComments:input_type -> webdiff.sandbox.v1alpha1.DeleteAgentCommentsRequest
+	5,  // 76: webdiff.sandbox.v1alpha1.SandboxService.GetInfo:output_type -> webdiff.sandbox.v1alpha1.GetInfoResponse
+	7,  // 77: webdiff.sandbox.v1alpha1.SandboxService.ListCheckouts:output_type -> webdiff.sandbox.v1alpha1.ListCheckoutsResponse
+	12, // 78: webdiff.sandbox.v1alpha1.SandboxService.Watch:output_type -> webdiff.sandbox.v1alpha1.WatchResponse
+	21, // 79: webdiff.sandbox.v1alpha1.SandboxService.Snapshot:output_type -> webdiff.sandbox.v1alpha1.SnapshotResponse
+	24, // 80: webdiff.sandbox.v1alpha1.SandboxService.ReadPath:output_type -> webdiff.sandbox.v1alpha1.ReadPathResponse
+	29, // 81: webdiff.sandbox.v1alpha1.SandboxService.ListSessions:output_type -> webdiff.sandbox.v1alpha1.ListSessionsResponse
+	32, // 82: webdiff.sandbox.v1alpha1.SandboxService.StartSession:output_type -> webdiff.sandbox.v1alpha1.StartSessionResponse
+	34, // 83: webdiff.sandbox.v1alpha1.SandboxService.StreamPane:output_type -> webdiff.sandbox.v1alpha1.StreamPaneResponse
+	36, // 84: webdiff.sandbox.v1alpha1.SandboxService.SendKey:output_type -> webdiff.sandbox.v1alpha1.SendKeyResponse
+	38, // 85: webdiff.sandbox.v1alpha1.SandboxService.SendText:output_type -> webdiff.sandbox.v1alpha1.SendTextResponse
+	40, // 86: webdiff.sandbox.v1alpha1.SandboxService.SendToCheckout:output_type -> webdiff.sandbox.v1alpha1.SendToCheckoutResponse
+	42, // 87: webdiff.sandbox.v1alpha1.SandboxService.ResizePane:output_type -> webdiff.sandbox.v1alpha1.ResizePaneResponse
+	44, // 88: webdiff.sandbox.v1alpha1.SandboxService.AttachFile:output_type -> webdiff.sandbox.v1alpha1.AttachFileResponse
+	46, // 89: webdiff.sandbox.v1alpha1.SandboxService.ArchivePane:output_type -> webdiff.sandbox.v1alpha1.ArchivePaneResponse
+	48, // 90: webdiff.sandbox.v1alpha1.SandboxService.StopPane:output_type -> webdiff.sandbox.v1alpha1.StopPaneResponse
+	50, // 91: webdiff.sandbox.v1alpha1.SandboxService.ListHistory:output_type -> webdiff.sandbox.v1alpha1.ListHistoryResponse
+	53, // 92: webdiff.sandbox.v1alpha1.SandboxService.GetHistory:output_type -> webdiff.sandbox.v1alpha1.GetHistoryResponse
+	55, // 93: webdiff.sandbox.v1alpha1.SandboxService.SetHistoryLive:output_type -> webdiff.sandbox.v1alpha1.SetHistoryLiveResponse
+	57, // 94: webdiff.sandbox.v1alpha1.SandboxService.CreateWorktree:output_type -> webdiff.sandbox.v1alpha1.CreateWorktreeResponse
+	59, // 95: webdiff.sandbox.v1alpha1.SandboxService.RemoveWorktree:output_type -> webdiff.sandbox.v1alpha1.RemoveWorktreeResponse
+	61, // 96: webdiff.sandbox.v1alpha1.SandboxService.RenameWorktree:output_type -> webdiff.sandbox.v1alpha1.RenameWorktreeResponse
+	63, // 97: webdiff.sandbox.v1alpha1.SandboxService.RewordCommit:output_type -> webdiff.sandbox.v1alpha1.RewordCommitResponse
+	65, // 98: webdiff.sandbox.v1alpha1.SandboxService.CommitWorkingTree:output_type -> webdiff.sandbox.v1alpha1.CommitWorkingTreeResponse
+	67, // 99: webdiff.sandbox.v1alpha1.SandboxService.ListAgentComments:output_type -> webdiff.sandbox.v1alpha1.ListAgentCommentsResponse
+	70, // 100: webdiff.sandbox.v1alpha1.SandboxService.DeleteAgentComments:output_type -> webdiff.sandbox.v1alpha1.DeleteAgentCommentsResponse
+	76, // [76:101] is the sub-list for method output_type
+	51, // [51:76] is the sub-list for method input_type
+	51, // [51:51] is the sub-list for extension type_name
+	51, // [51:51] is the sub-list for extension extendee
+	0,  // [0:51] is the sub-list for field type_name
 }
 
 func init() { file_webdiff_sandbox_v1alpha1_sandbox_proto_init() }

@@ -9,9 +9,9 @@ A mobile-friendly web UI served over Tailscale for reviewing git diffs directly 
 Experimental, mostly LLM-written, and highly personal to my workflow for now.
 
 webdiff is in a change to a new design ([docs/split](docs/split/README.md)):
-the sandbox gives only facts, `wdd` on a trusted workstation renders them, and
-native macOS and iOS apps show them. The web UI stays until the apps have its
-features.
+the sandbox gives only facts, and `wdd` on a trusted workstation renders them
+for web browsers, and later for native macOS and iOS apps. The web UI of the
+sandbox stays until the cutover to the web UI of `wdd`.
 
 ## Layout
 
@@ -19,6 +19,8 @@ features.
 |---|---|---|
 | `cmd/webdiff/` | `webdiff`, on the sandbox: the web UI and the sandbox service (see its [README](cmd/webdiff/README.md)) | both |
 | `cmd/wdd/`, `internal/wdd/` | `wdd`, the trusted server, on a workstation: the hub service for the apps and `aix` | new |
+| `internal/wdd/web/` | The web UI of `wdd`, made from the hub service | new |
+| `internal/prs/` | The pull request and the issues of each branch, for `wdd` and the web UI of the sandbox | both |
 | `clients/` | The SwiftUI apps for macOS and iOS (`WebdiffKit`; `Sources/WebdiffProto` is generated) | new |
 | `cmd/aix/`, `vscode/` | `aix`, the CLI on the laptop for GitHub and editors, and its VS Code extension ([docs/aix.md](docs/aix.md)) | both |
 | `proto/` | The protos of the sandbox and hub services, the buf config, and `generate.sh` | new |

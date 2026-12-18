@@ -47,7 +47,7 @@ var historyRoot string
 // Live means "this session was running as of the last capture and hasn't
 // been deliberately ended." It's set on every capture and cleared only at
 // the explicit teardown points (restart, worktree removal, "forget"), so a
-// session that disappears for an implicit reason — machine reboot, tmux
+// session that disappears for an implicit reason — machine reboot, Rex
 // dying, the agent process exiting — stays flagged and can be surfaced on
 // the home page after the fact. Deliberately a positive flag: archives
 // written before it existed unmarshal to false, so they're never resurrected
@@ -87,7 +87,7 @@ var (
 var historySessionRE = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // historyID builds the deterministic instance id from a session name
-// and its tmux creation time. Session names come from repoSessionName
+// and its creation time. Session names come from repoSessionName
 // (already restricted to safe chars) but we sanitise defensively so the
 // id is always a single safe path component.
 func historyID(created int64, session string) string {
@@ -103,7 +103,7 @@ var historyIDRE = regexp.MustCompile(`^[0-9]+-[A-Za-z0-9._-]+$`)
 // captureHistory snapshots the full scrollback of a live *-wd session
 // to its instance files. Throttled per-id unless force is set (used at
 // turn-end and at the explicit kill points so the final state is always
-// archived). A no-op when the capture is empty or tmux can't be reached.
+// archived). A no-op when the capture is empty or Rex can't be reached.
 func captureHistory(ctx context.Context, session string, created int64, force bool) {
 	if historyRoot == "" || session == "" || created == 0 {
 		return
@@ -147,7 +147,7 @@ func captureHistory(ctx context.Context, session string, created int64, force bo
 //
 // Live is set on every capture, but only for instances that resolve to a
 // managed repo or worktree: an unresolved session (someone's hand-rolled
-// `tmux new -s foo-wd`) has no ref to resume into, so flagging it would
+// `rex new foo-wd`) has no ref to resume into, so flagging it would
 // only produce a permanent home-page row with nothing to act on.
 func writeHistoryMeta(id, session string, created int64) {
 	historyMu.Lock()
@@ -283,7 +283,7 @@ func setHistoryLive(id string, live bool) error {
 // clearSessionLive clears the Live flag on the newest archive for a
 // session name. The explicit-teardown paths know the session they're
 // killing but not its instance id — and can't always learn it, since
-// snapshotSessionHistory returns "" when tmux is already unreachable,
+// snapshotSessionHistory returns "" when the session is already gone,
 // which is exactly the case where the session died on its own before the
 // user got around to tearing it down.
 func clearSessionLive(session string) {
@@ -326,7 +326,7 @@ func sessionRepoRef(session string) (repoRef, bool) {
 // session is killed, so output produced since the last throttled
 // watcher snapshot isn't lost. Returns the archived instance id (for
 // building a /history/<id> reference) or "" when the session isn't
-// webdiff-managed or tmux can't be reached.
+// webdiff-managed or Rex can't be reached.
 func snapshotSessionHistory(ctx context.Context, session string) string {
 	if !isWebdiffSession(session) {
 		return ""
@@ -404,8 +404,8 @@ func newestArchive(session string) (historyMeta, bool) {
 }
 
 // stoppedSessions returns the archives of sessions that were running when
-// we last saw them but aren't in tmux now — what a machine restart leaves
-// behind. liveNames holds the session names currently in tmux.
+// we last saw them but aren't in Rex now — what a machine restart leaves
+// behind. liveNames holds the session names currently in Rex.
 //
 // Only the newest instance per session name is considered, and the Live
 // filter is applied after that narrowing rather than before. Filtering
@@ -550,7 +550,7 @@ func renderHistoryText(w http.ResponseWriter, id string) {
 		fmt.Fprintf(&out, " (%s)", m.Branch)
 	}
 	fmt.Fprintf(&out, " — started %s\n", time.Unix(m.Started, 0).Format("2006-01-02 15:04"))
-	out.WriteString("# tmux scrollback, ANSI stripped\n\n")
+	out.WriteString("# scrollback, ANSI stripped\n\n")
 	for _, line := range strings.Split(rendered, "\n") {
 		out.WriteString(htmlText(line))
 		out.WriteByte('\n')

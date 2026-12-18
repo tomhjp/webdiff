@@ -26,3 +26,11 @@ deploy/install.sh ~/code
 ```
 deploy/redeploy.sh
 ```
+
+## The split, for tests
+
+`deploy/split-dev.sh` runs the sandbox service and `wdd` of the split
+(`docs/split/README.md`) as two more user services, `webdiff-split-sandbox`
+and `webdiff-split-wdd`, next to the `webdiff` service. Run `install` one
+time, then `deploy` after each change. `status` shows the URLs, `logs` follows
+both logs, and `uninstall` removes the units.

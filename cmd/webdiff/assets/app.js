@@ -5,7 +5,7 @@
   // code can render button copy without a server roundtrip.
   var AGENT_NAME=(document.body&&document.body.dataset.agentName)||'claude';
 
-  // Stream page: a dedicated full-window tail of one tmux pane. We
+  // Stream page: a dedicated full-window tail of one agent pane. We
   // detect it by the presence of #pane-tail (rendered server-side by
   // writeStreamPage) and run a self-contained handler. The diff/listing
   // logic below shouldn't run here — there are no <details> on this
@@ -143,7 +143,7 @@
     btn.addEventListener('click',function(){
       var name=btn.dataset.name;
       if(!name)return;
-      if(!window.confirm('Remove worktree "'+name+'"? Tmux session and uncommitted changes will be lost.'))return;
+      if(!window.confirm('Remove worktree "'+name+'"? Its agent sessions and uncommitted changes will be lost.'))return;
       btn.disabled=true;
       btn.textContent='removing…';
       fetch('/api/worktrees/remove',{
@@ -612,7 +612,7 @@
     // Attachments staged for the next message. Each entry is the
     // server's response {path,name,bytes}. They're sent as a trailing
     // "Attachments:\n- <path>" appendix on the next pane input — keeps
-    // big logs and binaries out of the tmux paste buffer while still
+    // big logs and binaries out of the paste while still
     // pointing the agent at something it can `cat` (or read with its
     // own file tools) on the sandbox.
     var attachments=[];
@@ -851,8 +851,8 @@
           showHistoryModal({
             title:'restart session',
             note:historyURL
-              ?'The tmux session will be killed and a fresh one started. Its scrollback is archived first — copy this URL to give the next session its history:'
-              :'The tmux session will be killed and a fresh one started.',
+              ?'The agent session will be ended and a fresh one started. Its scrollback is archived first — copy this URL to give the next session its history:'
+              :'The agent session will be ended and a fresh one started.',
             confirmLabel:'kill & start fresh',
             historyURL:historyURL,
             agents:{options:choices,selected:restartBtn.dataset.agentId||''},
@@ -919,8 +919,8 @@
           showHistoryModal({
             title:'stop session',
             note:historyURL
-              ?'The tmux session will be killed. Its scrollback is archived first — copy this URL to give a later session its history:'
-              :'The tmux session will be killed.',
+              ?'The agent session will be ended. Its scrollback is archived first — copy this URL to give a later session its history:'
+              :'The agent session will be ended.',
             confirmLabel:'kill session',
             historyURL:historyURL,
             onConfirm:stopPane
@@ -1160,14 +1160,14 @@
   }
 
   // Listing page: poll for spinning *-wd sessions and reflect that
-  // state on the tmux rows with a CSS spinner via .session-spinning.
-  var tmuxRows=document.querySelectorAll('.tmux-row[data-session]');
-  if(tmuxRows.length>0){
+  // state on the pane rows with a CSS spinner via .session-spinning.
+  var paneRows=document.querySelectorAll('.pane-row[data-session]');
+  if(paneRows.length>0){
     function pollSpinning(){
       fetch('/api/sessions/spinning')
         .then(function(r){return r.json()})
         .then(function(spinning){
-          tmuxRows.forEach(function(row){
+          paneRows.forEach(function(row){
             row.classList.toggle('session-spinning',!!spinning[row.dataset.session]);
           });
         }).catch(function(){});

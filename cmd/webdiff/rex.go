@@ -22,9 +22,8 @@ import (
 	"github.com/coder/websocket"
 )
 
-// This file is the client for the Rex terminal server. webdiff starts new
-// agent sessions in Rex and keeps the tmux code only for sessions that
-// started before the change.
+// This file is the client for the Rex terminal server, where the agent
+// sessions run.
 //
 // The server documents its protocol at GET /llms.txt on its socket. The
 // control connection is JSON over a WebSocket: a hello, then requests
@@ -51,13 +50,9 @@ const (
 	rexMaxBlobBytes = 983040
 )
 
-// rexc is the process-wide Rex client. It is nil when Rex isn't
-// installed, and then every Rex lookup reports "not found".
+// rexc is the process-wide Rex client. main sets it. While it has no
+// connection, every Rex lookup reports "not found".
 var rexc *rexClient
-
-// rexSpawn reports whether new agent sessions start in Rex. It is false
-// when the -terminal flag selects tmux or Rex isn't installed.
-var rexSpawn bool
 
 // rexError is an error response from the server.
 type rexError struct {
@@ -453,7 +448,7 @@ func (c *rexClient) syncSession(ctx context.Context, sessionID string) {
 		}
 		c.mu.Unlock()
 		// A webdiff session whose agent exited is left with no blocks.
-		// tmux ends such a session, so do the same.
+		// End such a session, as the agent ended.
 		if s != nil && len(blocks.Blocks) == 0 && isWebdiffSession(s.Label) {
 			_ = c.call(ctx, "session.destroy", map[string]string{"session_id": sessionID}, nil)
 		}
@@ -670,8 +665,7 @@ func rexIDTime(id string) int64 {
 }
 
 // rexPaneID joins a session and block id into the opaque pane id the
-// browser passes back. Rex block calls need both, and the "session:"
-// prefix keeps it apart from tmux's "%N" pane ids.
+// browser passes back. Rex block calls need both.
 func rexPaneID(sessionID, blockID string) string {
 	return sessionID + "/" + blockID
 }
@@ -790,10 +784,10 @@ func (c *rexClient) createAgentSession(ctx context.Context, label, windowLabel, 
 			BlockIDs []string `json:"block_ids"`
 		} `json:"initial_windows"`
 	}
-	// `bash -lc <cmd>`, as for tmux: the agent binary is usually in
-	// ~/.local/bin, which the login profile puts on PATH, and an -agent
-	// value can carry flags. Close the terminal on every exit, including
-	// a quick failure, so the session ends with its agent as in tmux.
+	// `bash -lc <cmd>`: the agent binary is usually in ~/.local/bin,
+	// which the login profile puts on PATH, and an -agent value can
+	// carry flags. Close the terminal on every exit, including a quick
+	// failure, so the session ends with its agent.
 	opts := map[string]any{
 		"shell":   "none",
 		"command": []string{"bash", "-lc", cmd},
@@ -853,8 +847,8 @@ func (c *rexClient) createAgentSession(ctx context.Context, label, windowLabel, 
 
 // waitReady waits until the agent in block can take a paste. Pi reports
 // "idle" with OSC 7501 and Claude Code sets its "✳" title, both within a
-// second. An agent that does neither gets the old tmux rule after 3 s:
-// its process runs and its screen hasn't changed for 300 ms.
+// second. An agent that does neither is ready after 3 s when its
+// process runs and its screen hasn't changed for 300 ms.
 func (c *rexClient) waitReady(ctx context.Context, sessionID, block, agentName string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -941,8 +935,8 @@ type rexKey struct {
 	Codepoint int
 }
 
-// rexKeys maps the tmux key names the stream toolbar sends to Rex's
-// physical key names.
+// rexKeys maps the key names the stream toolbar sends (allowedPaneKeys)
+// to Rex's physical key names.
 var rexKeys = map[string]rexKey{
 	"Left":   {Key: "arrow_left"},
 	"Up":     {Key: "arrow_up"},
@@ -1158,7 +1152,7 @@ func dropFirstLine(s string) string {
 type rexBlockInfo struct {
 	Session  rexSession
 	BlockID  string
-	Index    string // "<window>.<block>", zero-based, as tmux shows it
+	Index    string // "<window>.<block>", zero-based
 	Command  string
 	Title    string
 	LastUsed int64

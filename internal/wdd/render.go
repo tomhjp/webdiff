@@ -80,13 +80,51 @@ func firstChangedLine(canon []diffLine) int {
 	return 1
 }
 
-// diffArgs returns the arguments of a diff of file from base to target.
-func diffArgs(color string, full bool, base, target, file string) []string {
+// diffArgs returns the arguments of a diff of f from base to target.
+func diffArgs(color string, full bool, base, target string, f changedFile) []string {
 	args := []string{"diff", "--color=" + color, "--no-ext-diff", "--no-textconv"}
 	if full {
 		args = append(args, "-U99999")
 	}
-	return append(args, base, target, "--", file)
+	return f.diffArgs(append(args, base, target)...)
+}
+
+// fileHeading is the heading of f when the pager gives none.
+func fileHeading(f changedFile) string {
+	if f.old != "" {
+		return visibleText(f.old + " → " + f.path)
+	}
+	return visibleText(f.path)
+}
+
+// fileStat sets the line counts of fd from the numstat of f.
+func (s *Server) fileStat(ctx context.Context, mirror, base, target string, f changedFile, fd *hubv1.FileDiff) {
+	ns, err := s.runGit(ctx, mirror, nil, nil, f.diffArgs("diff", "--numstat", "--no-ext-diff", "--no-textconv", base, target)...)
+	if err != nil {
+		return
+	}
+	fields := strings.Fields(ns)
+	switch {
+	case len(fields) >= 2 && fields[0] == "-":
+		fd.Binary = true
+	case len(fields) >= 2:
+		a, _ := strconv.Atoi(fields[0])
+		r, _ := strconv.Atoi(fields[1])
+		fd.Added, fd.Removed = int32(a), int32(r)
+	}
+}
+
+// generatedFile returns the view of a generated file: its heading and
+// line counts, with no lines.
+func (s *Server) generatedFile(ctx context.Context, mirror, base, target string, f changedFile) (*hubv1.FileDiff, error) {
+	fd := &hubv1.FileDiff{
+		Path:      visibleText(f.path),
+		OldPath:   visibleText(f.old),
+		Heading:   fileHeading(f),
+		Generated: true,
+	}
+	s.fileStat(ctx, mirror, base, target, f, fd)
+	return fd, nil
 }
 
 // pager returns the pager of the git config of wdd, or "" for none.
@@ -104,28 +142,19 @@ func (s *Server) pager(ctx context.Context, mirror string) string {
 
 // renderFile renders the diff of file from base to target in the mirror.
 // It returns nil if the file has no diff.
-func (s *Server) renderFile(ctx context.Context, mirror, pager, base, target, file string, cols int, full bool) (*hubv1.FileDiff, error) {
+func (s *Server) renderFile(ctx context.Context, mirror, pager, base, target string, file changedFile, cols int, full bool) (*hubv1.FileDiff, error) {
 	raw, err := s.runGitBytes(ctx, mirror, nil, nil, diffArgs("never", full, base, target, file)...)
 	if err != nil {
 		return nil, err
 	}
 	canon := parseCanonical(raw)
 	fd := &hubv1.FileDiff{
-		Path:             visibleText(file),
-		Heading:          visibleText(file),
+		Path:             visibleText(file.path),
+		OldPath:          visibleText(file.old),
+		Heading:          fileHeading(file),
 		FirstChangedLine: int32(firstChangedLine(canon)),
 	}
-	if ns, err := s.runGit(ctx, mirror, nil, nil, "diff", "--numstat", "--no-ext-diff", "--no-textconv", base, target, "--", file); err == nil {
-		f := strings.Fields(ns)
-		switch {
-		case len(f) >= 2 && f[0] == "-":
-			fd.Binary = true
-		case len(f) >= 2:
-			a, _ := strconv.Atoi(f[0])
-			r, _ := strconv.Atoi(f[1])
-			fd.Added, fd.Removed = int32(a), int32(r)
-		}
-	}
+	s.fileStat(ctx, mirror, base, target, file, fd)
 	if len(canon) == 0 && !fd.Binary {
 		// A mode change or an empty file: nothing to show but the
 		// heading.
@@ -153,6 +182,16 @@ func (s *Server) renderFile(ctx context.Context, mirror, pager, base, target, fi
 		lines = rest
 	}
 	fd.Lines = zipLines(lines, canon)
+	if len(fd.Lines) == 0 {
+		// A change with no lines, for example a rename with no other
+		// change, still gets the anchor of a comment on the file.
+		fd.Lines = []*hubv1.DiffLine{
+			{
+				Kind: hubv1.DiffLineKind_DIFF_LINE_KIND_FILE_ANCHOR,
+				Code: &hubv1.StyledLine{},
+			},
+		}
+	}
 	return fd, nil
 }
 

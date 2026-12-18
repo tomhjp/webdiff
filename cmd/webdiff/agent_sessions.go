@@ -21,7 +21,7 @@ import (
 // The name of session 1 always ends in "-wd", and the other names end
 // in a digit. Thus two checkouts cannot get the same session name, and
 // the name of session n gives back its checkout and n without doubt.
-// The names use only characters that tmux and the history ids accept.
+// The names use only characters that the history ids accept.
 //
 // Pages and requests select a session with the "n" query parameter. If
 // there is no "n", they use session 1.
@@ -153,20 +153,13 @@ func sessionTag(n int) string {
 	return fmt.Sprintf("#%d", n)
 }
 
-// liveSessionNames returns the names of all running sessions, in Rex and
-// in tmux.
+// liveSessionNames returns the names of all running Rex sessions that
+// have an agent block.
 func liveSessionNames(ctx context.Context) []string {
 	var names []string
 	for _, s := range rexc.snapshot() {
 		if s.Agent != "" {
 			names = append(names, s.Label)
-		}
-	}
-	if out, err := tmuxOut(ctx, "list-sessions", "-F", "#{session_name}"); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-			if line != "" {
-				names = append(names, line)
-			}
 		}
 	}
 	return names
@@ -234,8 +227,7 @@ func writeOtherSessionLinks(b *strings.Builder, refURL string, current int, sess
 }
 
 // sessionsStarting holds the names of the sessions that a request has
-// selected for a new agent but that can still be absent from Rex and
-// tmux. Without it, two requests at the same time could select the same
+// selected for a new agent but that can still be absent from Rex. Without it, two requests at the same time could select the same
 // free number.
 var (
 	sessionsStartingMu sync.Mutex

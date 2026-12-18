@@ -463,6 +463,10 @@ public nonisolated struct HubGetDiffRequest: Sendable {
   /// run.
   public var agent: String = String()
 
+  /// file selects one file of the diff: the view has only that file, and
+  /// its lines are rendered also if it is generated.
+  public var file: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_View: Equatable, Sendable {
@@ -2052,7 +2056,7 @@ nonisolated extension HubSelection: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension HubGetDiffRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GetDiffRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ref\0\u{1}selection\0\u{3}commit_sha\0\u{3}full_context\0\u{1}columns\0\u{1}n\0\u{1}agent\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}ref\0\u{1}selection\0\u{3}commit_sha\0\u{3}full_context\0\u{1}columns\0\u{1}n\0\u{1}agent\0\u{1}file\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2086,6 +2090,7 @@ nonisolated extension HubGetDiffRequest: SwiftProtobuf.Message, SwiftProtobuf._M
       case 5: try { try decoder.decodeSingularInt32Field(value: &self.columns) }()
       case 6: try { try decoder.decodeSingularInt32Field(value: &self.n) }()
       case 7: try { try decoder.decodeSingularStringField(value: &self.agent) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.file) }()
       default: break
       }
     }
@@ -2122,6 +2127,9 @@ nonisolated extension HubGetDiffRequest: SwiftProtobuf.Message, SwiftProtobuf._M
     if !self.agent.isEmpty {
       try visitor.visitSingularStringField(value: self.agent, fieldNumber: 7)
     }
+    if !self.file.isEmpty {
+      try visitor.visitSingularStringField(value: self.file, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2132,6 +2140,7 @@ nonisolated extension HubGetDiffRequest: SwiftProtobuf.Message, SwiftProtobuf._M
     if lhs.columns != rhs.columns {return false}
     if lhs.n != rhs.n {return false}
     if lhs.agent != rhs.agent {return false}
+    if lhs.file != rhs.file {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

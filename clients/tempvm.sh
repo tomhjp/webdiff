@@ -62,7 +62,7 @@ e2e)
 	vm 'pkill -f "bin/webdiff -web-ui" ; pkill -f "bin/wdd serve" ; sleep 1; rm -rf e2e && mkdir -p e2e/bin e2e/root e2e/cache e2e/wdd'
 	tar czf - -C "$OUT/darwin" webdiff wdd | ssh -o BatchMode=yes -- "$VM@tempvm" -- 'tar xzf - -C e2e/bin' 2>/dev/null
 	ssh -o BatchMode=yes -- "$VM@tempvm" -- 'tar xzf - -C e2e/root' < "$2" 2>/dev/null
-	vm 'cd e2e/root && if [ -x setup.sh ]; then ./setup.sh; fi && (XDG_CACHE_HOME=$HOME/e2e/cache nohup ../bin/webdiff -web-ui=false -sandbox-api-listen=127.0.0.1:9419 -terminal=tmux -pr-poll=0 > ../webdiff.log 2>&1 < /dev/null &) &&
+	vm 'cd e2e/root && if [ -x setup.sh ]; then ./setup.sh; fi && (XDG_CACHE_HOME=$HOME/e2e/cache nohup ../bin/webdiff -web-ui=false -sandbox-api-listen=127.0.0.1:9419 -pr-poll=0 > ../webdiff.log 2>&1 < /dev/null &) &&
 		for i in $(seq 60); do grep -q "Sandbox service on" ../webdiff.log && break; sleep 1; done &&
 		(nohup ../bin/wdd serve -sandbox http://127.0.0.1:9419 -dev-listen 127.0.0.1:9420 -data $HOME/e2e/wdd > ../wdd.log 2>&1 < /dev/null &) && sleep 2 && tail -3 ../webdiff.log ../wdd.log && ../bin/wdd ctl home | head -20'
 	;;

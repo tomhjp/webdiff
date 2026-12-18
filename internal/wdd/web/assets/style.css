@@ -1,0 +1,806 @@
+/* ─── customisable colours ──────────────────────────────────────────
+ * Override these by capturing your terminal's actual palette:
+ *
+ *   webdiff palette > ~/.config/webdiff/palette.css
+ *
+ * webdiff loads that file (if it exists) after this block, so any
+ * `:root` properties it defines win over the defaults below.
+ * ──────────────────────────────────────────────────────────────────── */
+:root {
+  --color-0:  #000000;  /* black           */
+  --color-1:  #c23621;  /* red             */
+  --color-2:  #25bc24;  /* green           */
+  --color-3:  #adad27;  /* yellow          */
+  --color-4:  #492ee1;  /* blue            */
+  --color-5:  #d338d3;  /* magenta         */
+  --color-6:  #33bbc8;  /* cyan            */
+  --color-7:  #cbcccd;  /* white           */
+  --color-8:  #818383;  /* bright black    */
+  --color-9:  #fc391f;  /* bright red      */
+  --color-10: #31e722;  /* bright green    */
+  --color-11: #eaec23;  /* bright yellow   */
+  --color-12: #5833ff;  /* bright blue     */
+  --color-13: #f935f8;  /* bright magenta  */
+  --color-14: #14f0f0;  /* bright cyan     */
+  --color-15: #e9ebeb;  /* bright white    */
+
+  --fg: #e6edf3;        /* default foreground */
+  --bg: #0d1117;        /* default background */
+
+  --diff-add-bg: #0e2b18;
+  --diff-del-bg: #3a1818;
+
+  /* UI chrome — same design language as the diff body. Override these
+     too if your terminal has a different sense of "raised" / "muted". */
+  --chrome-bg: color-mix(in srgb, var(--bg) 88%, var(--fg));
+  --border:    color-mix(in srgb, var(--bg) 75%, var(--fg));
+  --muted:     var(--color-8);
+  --accent:    var(--color-12);
+  --added:     var(--color-2);
+  --removed:   var(--color-1);
+  --branch:    var(--color-10);
+}
+
+/* ─── shared typography ──────────────────────────────────────────────
+ * Everything (chrome and diff body) uses the same monospace stack so
+ * the page reads like a TUI rather than a web app.
+ *
+ * text-size-adjust: 100% disables iOS / Chrome-Android's auto text
+ * inflation. Without it the mobile browser heuristically scales up
+ * text inside narrow blocks; with our flex line-prefix / line-tail
+ * structure it fires for some spans and not others, so you'd see the
+ * diff alternate between UI-sized and comically large within a single
+ * file. */
+html {
+  font: 13px/1.4 "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* ─── diff rendering ─────────────────────────────────────────────── */
+.term-container {
+  font: 13px/1.4 "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  background: var(--bg); color: var(--fg);
+  padding: 8px 0 20px; margin: 0;
+  overflow-x: auto;
+  /* `container-type: inline-size` lets the sticky composer/bubble
+     pinned at left:0 (which lives inside `.term-inner` and therefore
+     can't reference body width directly) size itself with `100cqi` —
+     i.e. against this element's inline size, which is body-width on
+     desktop. `100vw` was wrong because it includes the vertical
+     scrollbar gutter, leaving the composer ~15px too wide and
+     triggering an extra horizontal scroll. */
+  container-type: inline-size;
+}
+.term-inner { display: block; width: max-content; min-width: 100%; box-sizing: border-box }
+.term-container .line { display: block; white-space: pre; padding: 0 8px }
+/* Any line carrying a gutter (add/del always; context lines once delta's
+   line-number column is split off) lays its prefix + tail out as flex so
+   the per-span padding lines the columns up identically across line
+   kinds. */
+.term-container .line-add, .term-container .line-del,
+.term-container .line:has(.line-gutter) { display: flex; padding: 0 }
+.term-container .line-prefix { flex: 0 0 auto; padding-left: 8px; white-space: pre }
+.term-container .line-tail { flex: 1 0 auto; padding-right: 8px; white-space: pre }
+.term-container .line-add .line-tail { background: var(--diff-add-bg) }
+.term-container .line-del .line-tail { background: var(--diff-del-bg) }
+.term-container .line-add .line-tail .term-bgx22,
+.term-container .line-del .line-tail .term-bgx52 { background: transparent }
+
+/* ─── ANSI 0-15 (the 256-cube indices 16-255 are emitted by xterm256CSS) ─── */
+.term-fg1 { font-weight: bold }
+.term-fg2 { opacity: 0.7 }
+.term-fg3 { font-style: italic }
+.term-fg4 { text-decoration: underline }
+.term-fg9 { text-decoration: line-through }
+.term-fg30 { color: var(--color-0) }   .term-fg31 { color: var(--color-1) }
+.term-fg32 { color: var(--color-2) }   .term-fg33 { color: var(--color-3) }
+.term-fg34 { color: var(--color-4) }   .term-fg35 { color: var(--color-5) }
+.term-fg36 { color: var(--color-6) }   .term-fg37 { color: var(--color-7) }
+.term-fgi90,.term-fgi30 { color: var(--color-8)  }
+.term-fgi91,.term-fgi31 { color: var(--color-9)  }
+.term-fgi92,.term-fgi32 { color: var(--color-10) }
+.term-fgi93,.term-fgi33 { color: var(--color-11) }
+.term-fgi94,.term-fgi34 { color: var(--color-12) }
+.term-fgi95,.term-fgi35 { color: var(--color-13) }
+.term-fgi96,.term-fgi36 { color: var(--color-14) }
+.term-fgi97,.term-fgi37 { color: var(--color-15) }
+.term-bg40 { background: var(--color-0) }   .term-bg41 { background: var(--color-1) }
+.term-bg42 { background: var(--color-2) }   .term-bg43 { background: var(--color-3) }
+.term-bg44 { background: var(--color-4) }   .term-bg45 { background: var(--color-5) }
+.term-bg46 { background: var(--color-6) }   .term-bg47 { background: var(--color-7) }
+
+/* ─── chrome / layout ──────────────────────────────────────────────
+ * Same monospace stack as the diff body, square corners, hairline
+ * borders, accents pulled straight from the ANSI palette. */
+/* `overflow-x: hidden` keeps the document from ever being wider than
+   the viewport even if some descendant briefly miscomputes its
+   width. The legitimate horizontal scrollers — `.term-container`,
+   `.pillbar` — have their own `overflow-x: auto` and aren't affected.
+   Without this, the page's intrinsic width was leaking past the
+   viewport on mobile, which made `.comment-composer`'s sticky-left:0
+   anchor land off-screen when the user had scrolled the page right. */
+body { margin: 0; background: var(--bg); color: var(--fg); overflow-x: hidden }
+
+/* Default link colour for unstyled `<a>` — most notably the OSC 8
+   hyperlinks buildkite/terminal-to-html emits in the stream view, which
+   have no class. Class-styled links (.pill, .toggle, .workdir, …) win
+   by specificity and keep their own colours. */
+a { color: var(--accent) }
+
+/* Sticky page heading: stays pinned at the top while everything else
+   scrolls. Used by the diff page (title "<repo> diff") and the stream
+   page (title "<repo> agent"). The non-sticky info bar with git/diff
+   controls or the streaming chrome lives in `.header` immediately
+   below. */
+.page-heading { position: sticky; top: 0; z-index: 30; background: var(--chrome-bg); border-bottom: 1px solid var(--border); padding: 10px 12px; display: flex; flex-direction: column; gap: 6px }
+.page-heading-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-width: 0 }
+/* Row 1 holds the title + meta. The title (page-heading-row > .branch)
+   never shrinks; the head-meta block can, and its branch chip
+   ellipsises when the viewport gets narrow so stats stay legible. */
+.page-heading-row > .branch { flex-shrink: 0 }
+.head-meta { display: flex; align-items: baseline; gap: 8px; font-size: 12px; min-width: 0 }
+.head-branch { color: var(--branch); font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.head-meta .stats { flex-shrink: 0 }
+/* The GitHub pull request of the branch, next to the branch on the home
+   page and in the page heading. Emitted by prBadgeHTML in pr.go. The
+   mark is a green tick when the pull request is approved, a yellow
+   circle when it is not, and a grey ring when the review state is not
+   known (the git poll in pr_git.go). */
+.pr-badge { flex-shrink: 0; font-size: 12px; font-weight: normal; color: var(--muted); text-decoration: none; white-space: nowrap }
+.pr-badge:hover { color: var(--accent) }
+.pr-mark { margin-right: 3px }
+.pr-approved .pr-mark { color: var(--added) }
+.pr-pending .pr-mark { color: var(--color-11) }
+.pr-unknown .pr-mark { color: var(--muted) }
+.pr-state { margin-left: 4px }
+/* The GitHub issues of a branch, at the right end of the line of the
+   branch on the home page, apart from the pull request after the branch
+   name. Emitted by writeGroupIssues in issues.go; app.js changes the
+   edit button into .issue-input. */
+.branch-issues { flex-shrink: 0; margin-left: auto; display: inline-flex; align-items: baseline; gap: 6px; font-size: 12px; font-weight: normal }
+.issue-link { color: var(--muted); text-decoration: none; white-space: nowrap }
+.issue-link:hover { color: var(--accent) }
+.issue-edit { background: transparent; border: none; padding: 0; font: inherit; color: var(--muted); cursor: pointer; opacity: .7 }
+.issue-edit:hover { color: var(--accent); opacity: 1 }
+.issue-input { font: inherit; font-size: 12px; width: 16em; padding: 1px 4px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 3px }
+.issue-input:focus { outline: 1px solid var(--accent); border-color: var(--accent) }
+/* Row 2 is the controls strip. Horizontal scroll instead of wrapping
+   on narrow viewports — buttons always sit on a single line. */
+.page-heading-row-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch }
+.page-heading-row-scroll > * { flex-shrink: 0 }
+/* Keep the branch input readable when the controls do not fit on one row. */
+.wt-create-row { gap: 6px; flex-wrap: wrap }
+.wt-create-row[hidden] { display: none }
+.wt-branch-input { flex: 1 1 20ch; min-width: min(100%, 20ch); font: inherit; font-size: 13px; background: var(--bg); color: var(--fg); border: 1px solid var(--border); padding: 4px 8px; box-sizing: border-box }
+.wt-branch-input:focus { outline: 1px solid var(--accent); border-color: var(--accent) }
+.wt-from-main { font-size: 13px; white-space: nowrap; display: flex; align-items: center; gap: 4px }
+.wt-create-row > .toggle { flex-shrink: 0 }
+@media (max-width: 600px) {
+  .wt-create-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) }
+  /* Use 16px text to prevent Safari from zooming when the input gets focus. */
+  .wt-branch-input { grid-column: 1 / -1; width: 100%; min-width: 0; font-size: 16px; min-height: 44px }
+  .wt-from-main { grid-column: 1 / -1; white-space: normal; min-height: 44px }
+  .wt-from-main > input { flex-shrink: 0 }
+  .wt-create-row > .toggle { min-height: 44px }
+}
+.header { padding: 10px 12px; background: var(--chrome-bg); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 4px }
+.header-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0 }
+.header-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+.header-buttons { display: flex; gap: 4px; flex-wrap: wrap }
+.header-buttons-right { display: flex; gap: 4px; margin-left: auto }
+/* The number of the agent session on the stream page, for example "#2",
+   when the checkout has more than one session. */
+.session-tag { align-self: center; font-size: 12px; font-weight: bold; color: var(--branch); padding: 0 4px }
+/* One row: navigation and "more" at the left, the diff actions and
+   remove at the right. The row wraps only when it must. Then
+   justify-content keeps the right group at the right edge. */
+.diff-toolbar { flex-wrap: wrap; gap: 6px }
+.diff-right { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-left: auto }
+.diff-primary { align-items: center }
+/* An icon-only button. It has the same height as the text buttons. */
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; padding: 2px 6px }
+.icon-btn .icon { width: 14px; height: 14px }
+/* app.js sets left from the position of the toggle. */
+.diff-more-menu { position: fixed; left: 12px; z-index: 100; display: flex; flex-direction: column; gap: 4px; width: min(200px, calc(100vw - 24px)); box-sizing: border-box; overflow: auto; padding: 8px; background: var(--chrome-bg); border: 1px solid var(--border); box-shadow: 0 4px 16px #0006 }
+.diff-more-menu[hidden] { display: none }
+.diff-more-menu .toggle { text-align: left; text-decoration: none }
+@media (pointer: coarse) {
+  .diff-more-menu .toggle { min-height: 44px; display: flex; align-items: center }
+}
+.branch { color: var(--branch); font-weight: bold }
+/* Titles come in a short form (repo basename) and a full form (the
+   checkout's absolute path). Phones get the short one; on wide
+   viewports the full path is free disambiguation between repos and
+   their worktrees. Emitted by writeTitle in webdiff.go. */
+.title-full { display: none }
+/* The Zed/VS Code/Ghostty hand-off links go to custom schemes that only resolve
+   on a desktop with those apps installed, so they'd be dead taps on a
+   phone. Same breakpoint as the title, for one less thing to reason
+   about. Emitted by writeOpenButtons in webdiff.go. */
+/* Show path-copy buttons at the same breakpoint as the tool links. */
+.open-link, [data-copy] { display: none }
+/* Secondary buttons that make a toolbar row too wide on a phone. Same
+   breakpoint as the tool links. */
+.wide-only { display: none }
+@media (min-width: 900px) {
+  .title-short { display: none }
+  .title-full { display: inline }
+  .open-link, [data-copy] { display: inline-flex; align-items: center }
+  .wide-only { display: inline-block }
+}
+/* The sprite is hidden by size rather than display:none, which in some
+   engines stops <use> resolving against it. Emitted from assets/icons.svg
+   into every page by writePage. */
+.icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden }
+/* The traced marks are dense at the sizes we use them, so they get a hair
+   more room than a text glyph would. fill comes from currentColor, which
+   is what lets the link's own :hover recolour them. */
+.icon { width: 15px; height: 15px; fill: currentColor; flex: 0 0 auto }
+.workdir { color: var(--muted); text-decoration: none; font-size: 12px }
+.workdir-back::before { content: "← "; color: var(--accent) }
+.workdir-back { color: var(--accent); cursor: pointer }
+.workdir-back:hover { text-decoration: underline }
+
+.stats { color: var(--muted) }
+.stats-files { color: var(--fg) }
+/* The signed counts render entirely from pseudo-content pulled out of
+   `data-stat`, so no digits ever land in a text node. iOS Safari's
+   data detectors only scan text nodes, not attributes or generated
+   content, so there's nothing left for it to offer to dial.
+   (`format-detection: telephone=no` is set too, but it's unreliable.)
+   Trade-off: the counts can't be selected or copied — acceptable for a
+   decorative stat. */
+.stats-ins { color: var(--added) }
+.stats-del { color: var(--removed) }
+.stats-ins::before { content: attr(data-stat) }
+.stats-del::before { content: attr(data-stat) }
+
+.dir-list { display: flex; flex-direction: column }
+.dir-row { display: flex; align-items: baseline; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--fg); text-decoration: none }
+.dir-row:hover { background: var(--chrome-bg) }
+.dir-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent) }
+.dir-folder .dir-name { color: var(--fg) }
+.dir-folder .dir-name::before { content: "▸ "; color: var(--muted) }
+.dir-branch { color: var(--branch); font-size: 12px; min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.dir-stats { color: var(--muted); font-size: 12px; flex-shrink: 0 }
+.dir-folder-tag { color: var(--muted); font-size: 12px }
+.dir-folder-tag::before { content: none }
+.dir-parent { color: var(--muted); font-size: 12px; flex-shrink: 0 }
+.dir-broken .dir-name { color: var(--muted); text-decoration: line-through }
+/* A remembered-but-no-longer-running agent session. Muted throughout so
+   it reads as inert next to the live rows above it, but still clearly a
+   link through to the archived scrollback. */
+.session-stopped .dir-name { color: var(--muted) }
+.session-stopped .dir-branch { color: var(--muted) }
+.empty { color: var(--muted); padding: 16px }
+/* The "commit messages" section of the diff page. Emitted by
+   writeCommitMessages in selection.go. */
+.commit-view { padding: 8px 16px }
+.commit-view + .commit-view { border-top: 1px solid var(--border) }
+.commit-meta { display: flex; flex-wrap: wrap; gap: 12px; color: var(--muted); font-size: 12px }
+.commit-sha { color: var(--branch); text-decoration: none }
+.commit-sha:hover { text-decoration: underline }
+.commit-message { margin: 8px 0 0; color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; font: inherit }
+/* The edit controls of the commit messages. The working tree has no
+   message, so its message is empty. */
+.commit-meta { align-items: baseline }
+.commit-meta .commit-edit { margin-left: auto; padding: 0 8px; font-size: 12px }
+.commit-view-working .commit-sha { color: var(--color-3) }
+.commit-view-working .commit-sha:hover { text-decoration: none }
+.commit-view-working .commit-message:empty { display: none }
+.commit-editor { margin-top: 8px }
+/* The vertical line in the textarea shows column 72, the usual git
+   limit for the lines of a commit message. The font is monospace, so
+   72ch is the width of 72 characters. The 8px is the left padding. */
+.commit-editor textarea { --wrap-col: calc(8px + 72ch); width: 100%; resize: vertical; font: inherit; font-size: 13px; color: var(--fg); background-color: var(--bg); background-image: linear-gradient(to right, transparent var(--wrap-col), var(--border) var(--wrap-col), var(--border) calc(var(--wrap-col) + 1px), transparent calc(var(--wrap-col) + 1px)); border: 1px solid var(--border); padding: 6px 8px; box-sizing: border-box }
+.commit-editor textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent) }
+.commit-editor-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 6px }
+.commit-editor-note { margin-right: auto; color: var(--muted); font-size: 12px }
+.commit-editor .send-btn { background: var(--branch); color: var(--bg); font-weight: bold; border-color: var(--branch) }
+.commit-editor .send-btn:disabled { background: transparent; color: var(--muted); border-color: var(--border) }
+/* A touch screen needs a larger target, and a 16px textarea so that
+   iOS Safari does not zoom (see .comment-composer below). */
+@media (pointer: coarse) {
+  .commit-meta .commit-edit { padding: 6px 12px; margin: -6px 0 }
+  .commit-editor textarea { font-size: 16px }
+}
+/* The selection in the URL could not be shown, so the page shows all
+   changes. The git error can be long, so it wraps. */
+.selection-reset { color: var(--color-3); padding: 8px 16px; margin: 0; overflow-wrap: anywhere; white-space: pre-wrap }
+
+/* Repo/worktree rows read "repo … <stats> <branch>". The repo path is
+   the flexible cell: it absorbs the slack (pushing stats+branch to the
+   right as a pair) and ellipses away first when a narrow viewport runs
+   out of room. Stats and branch keep their natural size on the right. */
+.repo-row .dir-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.repo-row .dir-stats { flex: 0 0 auto }
+.repo-row .dir-branch { flex: 0 0 auto }
+
+/* A repo/worktree row is an <a> plus sibling open/copy buttons (neither a
+   button nor an anchor can nest inside an anchor). The wrapper takes over
+   the row's border and hover so they still read as one row, and hovering
+   any button lights up the whole thing. */
+.dir-row-wrap { display: flex; align-items: stretch; border-bottom: 1px solid var(--border) }
+.dir-row-wrap:hover { background: var(--chrome-bg) }
+.dir-row-wrap > .dir-row { flex: 1 1 auto; min-width: 0; border-bottom: none }
+.dir-row-wrap > .dir-row:hover { background: transparent }
+/* 📋 is a text glyph, so the tap target comes from padding rather than
+   the glyph's own size — 12px either side plus the row's own vertical
+   padding clears the 44px iOS minimum. */
+.dir-copy { flex: 0 0 auto; background: transparent; border: none; color: var(--muted); font: inherit; font-size: 13px; padding: 0 12px; cursor: pointer; -webkit-tap-highlight-color: transparent }
+.dir-copy:hover { color: var(--accent) }
+.dir-copy.copy-ok { color: var(--added) }
+/* Same treatment as .dir-copy, tightened up because these two sit side by
+   side and would otherwise push the stats off a narrow row. */
+.dir-open { flex: 0 0 auto; align-self: center; background: transparent; border: none; color: var(--muted); padding: 0 8px; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent }
+.dir-open.copy-ok, .file-open.copy-ok { color: var(--added) }
+.dir-open:hover { color: var(--accent) }
+.section-title { margin: 24px 0 0; padding: 8px 12px; color: var(--muted); font-size: 11px; font-weight: normal; text-transform: uppercase; letter-spacing: 0.08em; border-bottom: 1px solid var(--border) }
+
+/* Repo rows ellipsis the dir-name because folder paths can be long
+   and the right-hand stats are short. Pane rows are the inverse: the
+   "session:window.pane" label is short and the identifying piece, and
+   the command/title summary is the part that can grow unboundedly.
+   Keep the label at its natural size, and let the summary be the one
+   that shrinks and ellipses when the viewport gets narrow. */
+.pane-row .dir-name { flex: 0 0 auto; overflow: visible; text-overflow: clip }
+.pane-row .dir-stats { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.pane-row .dir-branch { flex: 0 0 auto; max-width: none; overflow: visible }
+
+/* Home page sections are <details> so each one can collapse. Undo the
+   sticky diff-file summary style: the home page has no sticky heading
+   for it to stack under. */
+.home-section > summary.section-title { position: static; display: flex; justify-content: flex-start; align-items: baseline; gap: 0; background: transparent; border-top: none; font-size: 11px; color: var(--muted); user-select: none; -webkit-tap-highlight-color: transparent }
+.home-section > summary.section-title::before { color: var(--muted); font-weight: normal }
+.home-section > summary.section-title:hover { color: var(--fg) }
+.section-count::before { content: attr(data-stat); margin-left: 8px; color: var(--muted) }
+
+/* A repo or worktree row and the rows of its sessions. The group draws
+   the rule below the last row, so the session rows read as part of the
+   checkout above them. */
+.dir-group { border-bottom: 1px solid var(--border) }
+.dir-group > .dir-row-wrap { border-bottom: none }
+.session-row { border-bottom: none; padding: 2px 12px 8px 32px; font-size: 12px }
+.session-row .dir-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg) }
+.session-row .dir-name::before { content: "↳ "; color: var(--muted) }
+
+/* A group of the worktrees section: the branch as the title, then a
+   row for each repo that has a worktree on the branch. Emitted by
+   writeBranchGroup in webdiff.go. */
+.branch-title { padding: 8px 12px 0; color: var(--branch); font-weight: bold; display: flex; align-items: baseline; gap: 8px; min-width: 0 }
+.branch-title-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
+.branch-group > .dir-row-wrap > .repo-row { padding-top: 4px; padding-bottom: 4px }
+.branch-group > .session-row { padding-top: 0; padding-bottom: 4px }
+.branch-group { padding-bottom: 4px }
+.dir-commits { flex: 0 0 auto; color: var(--muted); font-size: 12px; white-space: nowrap }
+/* The mark always takes its width, so the commit counts align. */
+.dir-dirty { flex: 0 0 1ch; margin-left: -6px; color: var(--color-3); font-size: 12px; text-align: center }
+
+/* In a branch group one link holds the repo name and the diff stats,
+   and the commit count is a button that shows and hides the commit
+   rows. The link fills the row from the left edge to the commit count,
+   and the negative margins let it also fill the padding of the row. */
+.branch-group .dir-row-wrap:hover { background: transparent }
+.dir-link { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 12px; margin: -4px 0 -4px -12px; padding: 4px 0 4px 12px; color: inherit; text-decoration: none }
+.dir-link:hover .dir-name { text-decoration: underline }
+.dir-link:hover .stats-files { color: var(--accent) }
+.commit-toggle { background: none; border: none; padding: 6px 0; margin: -6px 0; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; -webkit-tap-highlight-color: transparent }
+.commit-toggle:hover, .commit-toggle[aria-expanded="true"] { color: var(--accent) }
+/* The commit rows of a worktree, between the repo row and the session
+   rows, indented like the session rows. Emitted by writeCommitList in
+   webdiff.go. */
+.commit-list { padding-bottom: 2px }
+.commit-row { border-bottom: none; padding: 1px 12px 1px 32px; font-size: 12px }
+.commit-row .dir-name { color: var(--fg) }
+.commit-row-sha { flex: 0 0 auto; color: var(--muted); font-variant-numeric: tabular-nums }
+.commit-more .dir-name, .commit-uncommitted .dir-name { color: var(--muted) }
+.commit-uncommitted .commit-row-sha { flex-basis: 7ch; color: var(--color-3) }
+.commit-more:hover, .commit-uncommitted:hover { background: transparent }
+
+/* The repos that are developed on main show above the sections, with
+   no heading. */
+.on-main-list { margin-top: 12px; border-top: 1px solid var(--border) }
+
+/* A repo that is not developed on main: its name, then inline buttons
+   to start a worktree or an agent. The name is not a link, so the row
+   does not change colour on hover. */
+.repo-head .dir-name { color: var(--fg) }
+.dir-row-wrap:has(> .repo-head):hover { background: transparent }
+.repo-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 0 4px }
+.repo-actions .toggle { text-decoration: none }
+/* The home page form sits below its repo row, indented like the
+   session rows. */
+.home-wt-create { padding: 2px 12px 8px 32px }
+/* Narrow viewports use the grid layout of .wt-create-row. */
+@media (min-width: 601px) {
+  .home-wt-create { display: flex; align-items: center }
+}
+@keyframes wd-spin { to { transform: rotate(360deg) } }
+.session-spinning::after { content: ''; flex: 0 0 auto; align-self: center; width: 8px; height: 8px; border: 1.5px solid var(--muted); border-top-color: var(--accent); border-radius: 50%; animation: wd-spin 0.6s linear infinite }
+
+.toggle { font: inherit; font-size: 12px; background: transparent; color: var(--accent); border: 1px solid var(--border); border-radius: 0; padding: 2px 8px; cursor: pointer }
+.toggle:hover { background: var(--chrome-bg) }
+/* Slightly smaller inside a .toggle so an icon button ends up the same
+   height as the text ones it sits next to in .header-buttons. */
+.toggle .icon { width: 13px; height: 13px }
+.toggle.danger { color: var(--removed); border-color: var(--removed) }
+.toggle.danger:hover { background: var(--removed); color: var(--bg) }
+
+.diff-picker-menu { position: fixed; right: 12px; z-index: 100; box-sizing: border-box; width: min(520px, calc(100vw - 24px)); max-height: 60vh; overflow: auto; background: var(--chrome-bg); color: var(--accent); border: 1px solid var(--border); padding: 8px; box-shadow: 0 4px 16px #0006; font-size: 12px }
+.diff-picker-menu[hidden] { display: none }
+.diff-picker-menu label { display: flex; align-items: baseline; gap: 6px; padding: 5px 0; overflow-wrap: anywhere; cursor: pointer }
+.diff-picker-menu label:has(input:disabled) { color: var(--muted); cursor: default }
+.diff-picker-label { flex: 1; min-width: 0 }
+a.diff-picker-label { color: inherit; text-decoration: none }
+a.diff-picker-label:hover { color: var(--fg); text-decoration: underline }
+.diff-picker-current a.diff-picker-label { color: var(--fg); font-weight: bold }
+.diff-picker-stat { display: flex; gap: 6px; flex-shrink: 0; white-space: nowrap }
+.diff-picker-menu .header-buttons { margin-top: 8px }
+@media (pointer: coarse) {
+  .diff-picker-menu label { min-height: 44px; box-sizing: border-box; align-items: center }
+  .diff-picker-menu input { flex-shrink: 0; width: 20px; height: 20px }
+  .diff-picker-menu .toggle { min-height: 44px; min-width: 44px }
+}
+.chrome-select { font: inherit; font-size: 12px; background: var(--chrome-bg); color: var(--accent); border: 1px solid var(--border); border-radius: 0; padding: 2px 4px; cursor: pointer }
+
+/* Pillbar and summary stickies stack below the sticky page heading.
+   The offsets come from --page-heading-h and --pillbar-h, set by
+   app.js after measuring the actual rendered heights — fallback
+   pixel values are a reasonable approximation for the default font
+   and a single-line title. */
+.pillbar { display: flex; gap: 4px; padding: 6px 8px; background: var(--chrome-bg); overflow-x: auto; white-space: nowrap; position: sticky; top: var(--page-heading-h, 68px); z-index: 20; border-bottom: 1px solid var(--border); -webkit-overflow-scrolling: touch; transform: translateZ(0); will-change: transform }
+.pill { font-size: 12px; color: var(--muted); background: transparent; padding: 2px 8px; border: 1px solid transparent; text-decoration: none; flex-shrink: 0 }
+.pill:hover { color: var(--accent); border-color: var(--border) }
+.pill-active { color: var(--accent); border-color: var(--accent) }
+
+summary { padding: 8px 12px; font-size: 14px; cursor: pointer; color: var(--fg); background: var(--chrome-bg); border-top: 1px solid var(--accent); border-bottom: 1px solid var(--border); position: sticky; top: calc(var(--page-heading-h, 68px) + var(--pillbar-h, 34px)); z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 12px }
+summary::before { content: "▾"; color: var(--accent); font-weight: bold; margin-right: 8px }
+details:not([open]) > summary::before { content: "▸" }
+.filename { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: bold; color: var(--fg) }
+.filestats { font-size: 12px; color: var(--muted); white-space: nowrap }
+/* Zed and VS Code links in the heading of each file. Emitted by
+   writeFileOpenLinks in webdiff.go. Like .dir-open, without a button
+   frame. */
+.file-open-links { gap: 4px; flex: 0 0 auto }
+.file-open { color: var(--muted); background: transparent; border: none; padding: 0 4px; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent }
+.file-open:hover { color: var(--accent) }
+.file-open .icon { width: 13px; height: 13px }
+details { margin-bottom: 0 }
+/* The placeholder of a generated file, whose diff is not loaded. */
+.term-container .generated-diff { color: var(--muted); padding: 8px 12px; white-space: normal }
+.term-container .generated-diff .toggle { margin-left: 8px }
+details .term-container { margin: 0 }
+
+/* ─── review comments ──────────────────────────────────────────────
+   Comments are left from the left gutter only: the line-number column
+   (`.line-gutter`) is the click/drag affordance and is excluded from
+   text selection, so a copy grabs the code and not the line numbers or
+   box-drawing separators. The code column (`.line-tail`) keeps a text
+   cursor and stays selectable. Lines with no gutter — raw `git diff`
+   output, or the per-file quiet anchor — keep the whole line as the
+   comment surface, as before. */
+.term-container .line-gutter,
+.term-container .line-file-anchor,
+.term-container .line[data-file]:not(:has(.line-gutter)) { cursor: pointer }
+.term-container .line-gutter:hover,
+.term-container .line-file-anchor:hover,
+.term-container .line[data-file]:not(:has(.line-gutter)):hover { outline: 1px dashed var(--border); outline-offset: -1px }
+.term-container .line-gutter { -webkit-user-select: none; user-select: none }
+.term-container .line-tail { cursor: text }
+.term-container .line-drag-selected { background: color-mix(in srgb, var(--accent) 18%, transparent); outline: 1px solid var(--accent); outline-offset: -1px }
+.term-container .line-add.line-drag-selected .line-tail,
+.term-container .line-del.line-drag-selected .line-tail { background: transparent }
+
+/* The viewport-clamping treatment (`position: sticky; left: 0;
+   width: 100vw; max-width: 100%`) only matters when the composer is
+   inside `.term-inner` — that's the `width: max-content` container
+   that can be wider than the viewport. File-level and review-level
+   composers live outside `.term-inner`, in body-width parents, so
+   they don't need the sticky pin and the width clamp would just be a
+   no-op. */
+.comment-composer { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px; background: var(--chrome-bg); border-top: 1px dashed var(--border); border-bottom: 1px dashed var(--border); box-sizing: border-box }
+.term-inner > .comment-composer { position: sticky; left: 0; width: 100cqi; max-width: 100% }
+.comment-composer textarea { width: 100%; min-height: 40px; resize: vertical; font-family: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); padding: 4px 6px; box-sizing: border-box }
+.comment-composer textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent) }
+.comment-actions { display: flex; flex-direction: row; gap: 4px }
+
+/* Same scoping as the composer above: only line-level bubbles (which
+   live inside `.term-inner`) need the sticky pin + viewport-width
+   clamp; file/review bubbles are in body-width parents already. */
+.comment-bubble { display: flex; gap: 8px; padding: 6px 12px; background: var(--chrome-bg); border-left: 2px solid var(--accent); align-items: flex-start; white-space: pre-wrap; font-size: 12px; box-sizing: border-box }
+.term-inner > .comment-bubble { position: sticky; left: 0; width: 100cqi; max-width: 100% }
+.comment-body { flex: 1; color: var(--fg) }
+.comment-body::before { content: "💬 "; color: var(--accent); margin-right: 4px }
+/* A comment from an agent (POST /api/review/add) has the color of the
+   branch and the name of the agent in front of it. */
+.comment-bubble-agent { border-left-color: var(--branch) }
+.comment-bubble-agent .comment-body::before { content: "" ; margin-right: 0 }
+.comment-author { flex: 0 0 auto; color: var(--branch); font-weight: bold; white-space: nowrap }
+.modal-loc .comment-author { margin-left: 6px; font-size: 11px }
+.comment-edit, .comment-del { background: transparent; border: none; color: var(--muted); cursor: pointer; font: inherit; font-size: 12px; padding: 0 4px }
+.comment-edit:hover { color: var(--accent) }
+.comment-del:hover { color: var(--removed) }
+
+/* "+ overall review comment" / per-file "+" triggers. Muted so they
+   don't compete with the file's own chrome until the reviewer goes
+   looking for them. */
+.add-comment-btn { color: var(--muted); border-style: dashed }
+.add-comment-btn:hover { color: var(--accent); border-style: solid }
+
+.send-btn { color: var(--branch); border-color: var(--branch) }
+.send-btn:hover { background: var(--chrome-bg); color: var(--branch) }
+/* Floating send chip pinned to the bottom-right corner. The wrapper
+   stays in the DOM even when the inner button is `[hidden]` so that
+   transient `.send-status` siblings (inserted by flashStatus) have a
+   stable, fixed-positioned anchor; the empty wrapper has zero size
+   and is invisible until something is in it.
+
+   Filled-green styling (background + inverted text + glow ring + scale-
+   in animation on appear) so the button is unmistakable when a
+   reviewer drops their first comment — the previous outlined chip read
+   as "passive UI" and was easy to scroll past on long diffs. */
+.send-bar { position: fixed; bottom: 12px; right: 12px; z-index: 30; display: flex; align-items: center; gap: 8px }
+.send-bar .send-btn { background: var(--branch); color: var(--bg); font-weight: bold; padding: 6px 14px; border: 1px solid var(--branch); box-shadow: 0 2px 10px rgba(0,0,0,0.5), 0 0 0 4px color-mix(in srgb, var(--branch) 25%, transparent); animation: send-btn-appear 0.35s ease-out }
+.send-bar .send-btn:hover { background: color-mix(in srgb, var(--branch) 80%, white); color: var(--bg) }
+@keyframes send-btn-appear {
+  0%   { transform: scale(0.5); opacity: 0 }
+  60%  { transform: scale(1.15); opacity: 1 }
+  100% { transform: scale(1) }
+}
+.send-status { font-size: 12px; margin-left: 8px }
+.send-status-ok { color: var(--added) }
+.send-status-err { color: var(--removed) }
+.send-status-info { color: var(--muted) }
+
+/* Comments modal — pre-flight summary triggered by the "view" button
+   in the send-bar. Backdrop dims the page; clicking outside the panel
+   (or pressing Escape) closes it. Rows are clickable to jump back to
+   their bubble in the diff. */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box }
+.modal { background: var(--chrome-bg); border: 1px solid var(--border); max-width: 720px; width: 100%; max-height: 80vh; display: flex; flex-direction: column; box-shadow: 0 4px 20px rgba(0,0,0,0.5) }
+.modal-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--fg); font-size: 13px }
+.modal-body { padding: 4px 12px; overflow-y: auto }
+.modal-row { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--border); align-items: flex-start; cursor: pointer }
+.modal-row:last-child { border-bottom: none }
+.modal-row:hover { background: color-mix(in srgb, var(--accent) 8%, transparent) }
+.modal-loc { color: var(--accent); font-size: 12px; flex: 0 0 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.modal-text { flex: 1; color: var(--fg); font-size: 12px; white-space: pre-wrap; min-width: 0 }
+.modal-note { color: var(--muted); font-size: 12px; margin: 8px 0 6px }
+.modal-agent-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: var(--muted); font-size: 12px }
+.modal-input { flex: 1; min-width: 0; font: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); padding: 6px 8px }
+.modal-input:focus { outline: 1px solid var(--accent); border-color: var(--accent) }
+.modal-warning { color: var(--color-3) }
+.modal-error { color: var(--removed); white-space: pre-wrap; overflow-wrap: anywhere }
+.history-url-input { width: 100%; box-sizing: border-box; font-family: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); padding: 6px 8px; margin-bottom: 8px; user-select: all }
+.modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border) }
+/* A red action, for example "stop session", sits at the left, away
+   from the confirm button. */
+.modal-footer .modal-danger { margin-right: auto }
+.modal-footer .send-btn { background: var(--branch); color: var(--bg); font-weight: bold; padding: 6px 14px; border-color: var(--branch) }
+.modal-footer .send-btn:hover { background: color-mix(in srgb, var(--branch) 80%, white); color: var(--bg) }
+.modal-footer .send-btn:disabled { background: transparent; color: var(--muted); border-color: var(--border); cursor: not-allowed }
+.modal-footer .send-btn:disabled:hover { background: transparent; color: var(--muted) }
+
+/* If the checkout has a GitHub repo, the comments modal can make an aix
+   command that posts the comments to the pull request on GitHub. The row is above the footer, apart
+   from the agent send button, so Enter still sends to the agent. */
+.modal-github { padding: 8px 12px; border-top: 1px solid var(--border) }
+.modal-github .modal-note { margin: 0 0 6px }
+.modal-github .modal-note:last-child { margin: 6px 0 0 }
+.modal-github-row { display: flex; align-items: center; gap: 8px; justify-content: flex-end }
+.modal-github-pr { flex: 0 1 180px }
+.modal-command { font-family: ui-monospace, monospace; word-break: break-all; color: var(--fg) }
+/* The toast shows the text that a [data-copy] button copied, so the user
+   sees an aix command before the paste. */
+.copy-toast { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); max-width: min(90vw, 900px); padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; z-index: 1000; box-shadow: 0 2px 8px rgba(0,0,0,.25) }
+.copy-toast-err { color: var(--color-1) }
+
+/* Overall-review composer pinned above the modal footer. Always
+   present (regardless of how many line/file comments are queued) so
+   review-level remarks have a permanent home now that the page-level
+   "+ overall review comment" bar is gone. */
+.modal-overall { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-top: 1px dashed var(--border); background: var(--chrome-bg) }
+.modal-overall textarea { width: 100%; min-height: 40px; resize: vertical; font-family: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); padding: 4px 6px; box-sizing: border-box }
+.modal-overall textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent) }
+.modal-overall-actions { display: flex; justify-content: flex-end }
+@media (pointer: coarse) {
+  .modal-overall textarea { font-size: 16px }
+}
+
+/* The stream page sizes the agent's terminal to the page width one
+   time, when the page loads. At that time the scrollback is not loaded
+   yet, so the page has no vertical scrollbar. Keep the scrollbar gutter
+   always, so the width does not change when the scrollback arrives. */
+html:has(#pane-tail) { scrollbar-gutter: stable }
+
+/* Stream-page footer toolbar. Two flex rows so the key buttons and
+   the message input never have to compete for space on a narrow
+   viewport; `#pane-tail`'s extra bottom padding keeps the live tail
+   from scrolling under the toolbar when auto-following. JS updates
+   padding-bottom dynamically as the textarea grows. */
+.stream-toolbar { position: fixed; bottom: 0; left: 0; right: 0; z-index: 30; display: flex; flex-direction: column; gap: 4px; padding: 8px; background: var(--chrome-bg); border-top: 1px solid var(--border); box-sizing: border-box }
+.stream-toolbar-row { display: flex; gap: 4px; align-items: flex-end }
+.stream-toolbar .toggle { flex-shrink: 0; align-self: flex-end }
+.stream-key { min-width: 36px; text-align: center }
+.stream-msg { flex: 1; min-width: 0; font-family: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); padding: 4px 8px; box-sizing: border-box; resize: none; overflow-y: hidden; max-height: 120px; line-height: 1.4 }
+.stream-msg:focus { outline: 1px solid var(--accent); border-color: var(--accent) }
+.stream-quote:disabled { opacity: 0.4; cursor: default }
+.stream-msg-quote-drop { outline: 1px dashed var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg)) }
+
+/* iOS Safari auto-zooms the viewport whenever a focused input has a
+   font-size below 16px. Bump back to 16px only where the primary input
+   is touch — desktop browsers don't have the zoom behaviour, so on
+   desktop the composer/input stays at the page's 13px and matches
+   everything around it. */
+@media (pointer: coarse) {
+  .comment-composer textarea { font-size: 16px }
+  .stream-msg { font-size: 16px }
+}
+.stream-send { font-weight: bold; color: var(--branch); border-color: var(--branch) }
+.stream-attach { min-width: 36px; text-align: center }
+.stream-attachments:not([hidden]) { display: flex; flex-wrap: wrap; gap: 4px }
+.attachment-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 2px 4px 2px 8px; border: 1px solid var(--border); background: var(--bg); color: var(--fg); max-width: 100% }
+.attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px }
+.attachment-del { background: transparent; border: none; color: var(--muted); font-size: 14px; line-height: 1; padding: 0 4px; cursor: pointer }
+.attachment-del:hover { color: var(--fg) }
+
+/* Attach modal — paste a big blob of text or drop a file. Reuses the
+   .modal chrome from the review-comments modal; .attach-drop is the
+   one bespoke region. The dashed border + hover state mirror the diff
+   page's add-comment-btn styling so the affordance reads as
+   "drop here" without needing a separate dropzone icon. */
+.attach-modal .modal-body { padding: 12px }
+.attach-drop { border: 1px dashed var(--border); padding: 12px; display: flex; flex-direction: column; gap: 8px; background: var(--bg) }
+.attach-drop-over { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg)) }
+.attach-hint { color: var(--muted); font-size: 12px }
+.attach-text { font-family: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); padding: 6px 8px; box-sizing: border-box; resize: vertical; width: 100%; min-height: 120px }
+.attach-name-row { display: flex; gap: 8px; align-items: center }
+.attach-name-label { font-size: 12px; color: var(--muted) }
+.attach-name-input { flex: 1; font-family: inherit; font-size: 13px; color: var(--fg); background: var(--bg); border: 1px solid var(--border); padding: 4px 8px; box-sizing: border-box }
+.attach-file-input { display: none }
+.attach-status { color: var(--muted); font-size: 12px; align-self: center; flex: 1 }
+@media (pointer: coarse) {
+  .attach-text, .attach-name-input { font-size: 16px }
+}
+@media (pointer: coarse) {
+  .history-url-input { font-size: 16px }
+}
+#pane-tail { padding-bottom: 100px }
+/* Floating prompt and "jump to bottom" buttons. They stay in the
+   top-right corner of the pane, below the sticky page heading.
+   --page-heading-h comes from syncStickyOffsets in app.js. */
+.pane-nav { position: fixed; top: calc(var(--page-heading-h, 68px) + 8px); right: 12px; z-index: 25; display: flex; gap: 6px }
+.pane-nav .toggle { background: var(--chrome-bg); box-shadow: 0 2px 6px rgba(0,0,0,0.3) }
+.pane-nav .toggle:hover { background: var(--bg) }
+.pane-nav[hidden] { display: none }
+
+/* Diff-coloured stream rows get their bg painted on the .line block
+   instead of the inline `term-bgxN` spans, so it fills the entire
+   line box rather than just the inline glyph extent (ascent+descent).
+   Two problems fall out of the inline-bg approach we used to have:
+   (1) a thin dark band shows between adjacent same-colour rows
+   (the line-height leading wasn't covered by inline bg); and
+   (2) descenders like g/q/p/y/j on the line above get clipped by the
+   following diff row's bg, because at tight line-heights they
+   overflow their own line box. The block-level bg avoids both: the
+   bg paints the full line-height, and JetBrains Mono's natural ~1.32
+   em ascent+descent fits inside the inherited 1.4 line-height with
+   no clipping. The inner term-bgxN spans are made transparent so
+   they don't double-paint. JS in setupStreamPage adds the right
+   class by inspecting which colour spans the rendered line carries.
+   bgx22 / bg42 = ANSI green (added); bgx52 / bg41 = ANSI red. */
+#pane-tail .line-bg-add { background: var(--diff-add-bg) }
+#pane-tail .line-bg-del { background: var(--diff-del-bg) }
+#pane-tail .line-bg-add .term-bgx22,
+#pane-tail .line-bg-add .term-bg42,
+#pane-tail .line-bg-del .term-bgx52,
+#pane-tail .line-bg-del .term-bg41 { background: transparent }
+
+/* A 24-bit background (Pi's tool-call boxes, its diff rows) is an inline
+   style that terminal-to-html writes on the span. An inline-block span
+   is as tall as the line box, so the background fills the line height,
+   and adjacent rows of the same colour make one solid block, as in a
+   terminal. */
+.term-container .line span[style*="background-color"] { display: inline-block }
+
+/* ─── file browser ───────────────────────────────────────────────
+ * Breadcrumb in the page heading: each path segment is its own `<a
+ * class="crumb">`, joined by "/" separators. Inherit the muted
+ * branch-row colour so the crumbs read as path text rather than
+ * competing with the page-heading nav buttons. Hover and the final
+ * segment get accent so the user knows where they are. */
+/* The breadcrumb row scrolls horizontally rather than widening the
+   sticky heading past the viewport (a long worktree name + nested path
+   was the last source of page-level horizontal scroll on phones).
+   nowrap keeps the path on a single line inside the scroller; app.js
+   scrolls it to the right end on load so the current segment — the
+   filename — is what you see first. */
+.crumb-row { white-space: nowrap }
+.crumb { color: var(--muted); text-decoration: none }
+.crumb:hover { color: var(--accent); text-decoration: underline }
+.branch .crumb:last-of-type { color: var(--branch) }
+.crumb-sep { color: var(--muted) }
+
+/* Chroma syntax-highlight palette. Token class names come from
+ * chroma's standard taxonomy (matches Pygments). Colours intentionally
+ * pull from --color-N so a user's palette.css override propagates
+ * here too — no separate file-viewer theme to maintain.
+ *
+ * Scoped to .term-container so the rules can't leak into the diff
+ * body or the stream pane, both of which already use term-container
+ * for unrelated layout. */
+.term-container .chroma { background: var(--bg); color: var(--fg); margin: 0 }
+.term-container .chroma pre { margin: 0 }
+.term-container .chroma .line { padding: 0 8px }
+.term-container .chroma .ln { color: var(--muted); padding-right: 12px; user-select: none }
+.term-container .chroma .lnlinks { color: var(--muted); text-decoration: none }
+.term-container .chroma .hl { background: color-mix(in srgb, var(--accent) 12%, transparent) }
+
+/* Comments — muted + italic (mirrors `.term-fg3` from the ANSI block). */
+.term-container .chroma .c,  .term-container .chroma .ch,
+.term-container .chroma .cm, .term-container .chroma .c1,
+.term-container .chroma .cs, .term-container .chroma .cp,
+.term-container .chroma .cpf { color: var(--muted); font-style: italic }
+
+/* Keywords. */
+.term-container .chroma .k,  .term-container .chroma .kc,
+.term-container .chroma .kd, .term-container .chroma .kn,
+.term-container .chroma .kp, .term-container .chroma .kr,
+.term-container .chroma .kt { color: var(--color-13) }
+
+/* Strings + char/string-like literals. */
+.term-container .chroma .s,  .term-container .chroma .sa,
+.term-container .chroma .sb, .term-container .chroma .sc,
+.term-container .chroma .dl, .term-container .chroma .sd,
+.term-container .chroma .s2, .term-container .chroma .se,
+.term-container .chroma .sh, .term-container .chroma .si,
+.term-container .chroma .sx, .term-container .chroma .sr,
+.term-container .chroma .s1, .term-container .chroma .ss { color: var(--color-2) }
+
+/* Numeric literals. */
+.term-container .chroma .m,  .term-container .chroma .mb,
+.term-container .chroma .mf, .term-container .chroma .mh,
+.term-container .chroma .mi, .term-container .chroma .il,
+.term-container .chroma .mo { color: var(--color-3) }
+
+/* Names: function definitions, builtins, types/classes, attrs,
+ * decorators, exceptions. Operators + punctuation deliberately inherit
+ * --fg so dense syntactic noise stays calm. */
+.term-container .chroma .nf, .term-container .chroma .fm { color: var(--color-12) }
+.term-container .chroma .nb { color: var(--color-14) }
+.term-container .chroma .nc, .term-container .chroma .nn,
+.term-container .chroma .nt { color: var(--color-11) }
+.term-container .chroma .na { color: var(--color-6) }
+.term-container .chroma .nd { color: var(--color-5) }
+.term-container .chroma .ne { color: var(--color-9) }
+
+/* Lexer errors — wavy red underline, hard to miss but doesn't reflow. */
+.term-container .chroma .err { color: var(--removed); text-decoration: underline wavy }
+
+/* ─── rendered markdown (file viewer) ─────────────────────────────
+ * Prose reflows to the viewport, so this block never needs a
+ * page-wide horizontal scroll — that's the whole point of the view.
+ * Wide embedded content (tables, code blocks) scrolls locally
+ * instead. Same mono stack as everything else so the page still
+ * reads as one surface; the max-width keeps line length readable
+ * when the same page is opened on a desktop. */
+.md-body { padding: 12px; max-width: 760px; line-height: 1.55; overflow-wrap: break-word }
+.md-body h1, .md-body h2, .md-body h3,
+.md-body h4, .md-body h5, .md-body h6 { margin: 1.4em 0 0.5em; line-height: 1.25 }
+.md-body h1 { font-size: 20px; border-bottom: 1px solid var(--border); padding-bottom: 6px }
+.md-body h2 { font-size: 17px; border-bottom: 1px solid var(--border); padding-bottom: 4px }
+.md-body h3 { font-size: 15px }
+.md-body h4, .md-body h5, .md-body h6 { font-size: 13px }
+.md-body h1:first-child { margin-top: 0.2em }
+.md-body code { background: var(--chrome-bg); padding: 1px 4px }
+.md-body pre { background: var(--chrome-bg); border: 1px solid var(--border); padding: 8px; overflow-x: auto }
+.md-body pre code { background: transparent; padding: 0 }
+.md-body blockquote { margin: 0; padding: 0 12px; border-left: 2px solid var(--border); color: var(--muted) }
+.md-body table { border-collapse: collapse; display: block; max-width: max-content; overflow-x: auto }
+.md-body th, .md-body td { border: 1px solid var(--border); padding: 4px 8px; text-align: left }
+.md-body th { background: var(--chrome-bg) }
+.md-body img { max-width: 100% }
+.md-body hr { border: none; border-top: 1px solid var(--border) }
+.md-body li { margin: 0.2em 0 }
+.md-body input[type="checkbox"] { accent-color: var(--accent) }

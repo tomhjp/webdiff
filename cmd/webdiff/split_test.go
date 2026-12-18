@@ -23,6 +23,7 @@ import (
 	"github.com/tomhjp/webdiff/internal/gitindex"
 	"github.com/tomhjp/webdiff/internal/repostats"
 	"github.com/tomhjp/webdiff/internal/wdd"
+	"github.com/tomhjp/webdiff/internal/wdd/web"
 )
 
 // splitEnv is a sandbox with one repo and one worktree, its sandbox
@@ -32,6 +33,8 @@ type splitEnv struct {
 	commits  []string // the commits of the worktree branch, the oldest first
 	sandbox  sandboxv1alpha1connect.SandboxServiceClient
 	hub      hubv1alpha1connect.HubServiceClient
+	// web is the base URL of wdd: the web UI and the hub service.
+	web string
 }
 
 func newSplitEnv(t *testing.T, gitConfig string) *splitEnv {
@@ -121,11 +124,17 @@ func newSplitEnv(t *testing.T, gitConfig string) *splitEnv {
 	hubCtx, stopHub := context.WithCancel(ctx)
 	t.Cleanup(stopHub)
 	go h.Run(hubCtx)
-	mux := http.NewServeMux()
-	mux.Handle(h.Handler())
-	hs := httptest.NewServer(mux)
+	hubPath, hubHandler := h.Handler()
+	handler, err := web.Handler(web.New(web.Config{
+		Hub: h,
+	}), hubPath, hubHandler, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := httptest.NewServer(handler)
 	t.Cleanup(hs.Close)
 	e.hub = hubv1alpha1connect.NewHubServiceClient(http.DefaultClient, hs.URL)
+	e.web = hs.URL
 	return e
 }
 
@@ -460,18 +469,13 @@ func TestSplitDiffDelta(t *testing.T) {
 }
 
 func TestSplitSessions(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("no tmux")
-	}
-	// A tmux server of the test only, with cat as the agent.
-	t.Setenv("TMUX_TMPDIR", t.TempDir())
-	t.Setenv("TMUX", "")
-	oldCmd, oldName, oldRex, oldHist := agentCmd, agentName, rexc, historyRoot
+	// A Rex server of the test only, with cat as the agent.
+	startTestRex(t)
+	oldCmd, oldName, oldHist := agentCmd, agentName, historyRoot
 	t.Cleanup(func() {
-		exec.Command("tmux", "kill-server").Run()
-		agentCmd, agentName, rexc, historyRoot = oldCmd, oldName, oldRex, oldHist
+		agentCmd, agentName, historyRoot = oldCmd, oldName, oldHist
 	})
-	agentCmd, agentName, rexc = "cat", "cat", nil
+	agentCmd, agentName = "cat", "cat"
 	historyRoot = t.TempDir()
 	e := newSplitEnv(t, plainGitConfig(t))
 	ctx := context.Background()
@@ -573,17 +577,12 @@ func TestSplitSessions(t *testing.T) {
 }
 
 func TestSplitReview(t *testing.T) {
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("no tmux")
-	}
-	t.Setenv("TMUX_TMPDIR", t.TempDir())
-	t.Setenv("TMUX", "")
-	oldCmd, oldName, oldRex, oldReview := agentCmd, agentName, rexc, reviewRoot
+	startTestRex(t)
+	oldCmd, oldName, oldReview := agentCmd, agentName, reviewRoot
 	t.Cleanup(func() {
-		exec.Command("tmux", "kill-server").Run()
-		agentCmd, agentName, rexc, reviewRoot = oldCmd, oldName, oldRex, oldReview
+		agentCmd, agentName, reviewRoot = oldCmd, oldName, oldReview
 	})
-	agentCmd, agentName, rexc = "cat", "cat", nil
+	agentCmd, agentName = "cat", "cat"
 	reviewRoot = t.TempDir()
 	e := newSplitEnv(t, plainGitConfig(t))
 	ctx := context.Background()
@@ -705,7 +704,7 @@ func TestSplitReview(t *testing.T) {
 	// cat writes the prompt back.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		out, _ := exec.Command("tmux", "capture-pane", "-p", "-t", sent.Msg.GetPaneId()).Output()
+		out, _ := capturePane(ctx, sent.Msg.GetPaneId())
 		if strings.Contains(string(out), "a.txt:4 — new draft") {
 			break
 		}

@@ -45,7 +45,7 @@ func loadPalette() string {
 // We use `stty` to flip /dev/tty into raw mode (no extra Go deps), drain
 // responses for ~2 s, and parse `rgb:RR/GG/BB` or `rgb:RRRR/GGGG/BBBB`
 // into 8-bit hex. Indices the terminal didn't answer for are skipped —
-// tmux/screen often strip OSC responses, in which case re-run from
+// multiplexers often strip OSC responses, in which case re-run from
 // outside the multiplexer.
 func runPalette() error {
 	tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)

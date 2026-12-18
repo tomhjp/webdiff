@@ -50,7 +50,7 @@ func handleWorktreeRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The issues that the user wrote for the branch go with it.
-	if err := branchIssues.rename(oldBranch, newBranch); err != nil {
+	if err := branchIssues.Rename(oldBranch, newBranch); err != nil {
 		log.Printf("rename branch issues: %v", err)
 	}
 	if statsManager != nil {
@@ -165,12 +165,6 @@ func renameWorktree(ctx context.Context, ref repoRef, branch string) (string, in
 		if s.old != s.new {
 			clearSessionLive(s.old)
 			wdSessionsMu.Lock()
-			wdSpinning[s.new] = wdSpinning[s.old]
-			wdLastRaw[s.new] = wdLastRaw[s.old]
-			wdLastChange[s.new] = wdLastChange[s.old]
-			delete(wdSpinning, s.old)
-			delete(wdLastRaw, s.old)
-			delete(wdLastChange, s.old)
 			delete(wdSessionRepo, s.old)
 			wdSessionsMu.Unlock()
 		}

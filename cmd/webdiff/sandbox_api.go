@@ -146,11 +146,16 @@ func (*sandboxAPI) ListCheckouts(ctx context.Context, _ *connect.Request[sandbox
 			c.Created = timestamppb.New(t.Created)
 		}
 		for _, cm := range t.CommitList {
-			c.Commits = append(c.Commits, &sandboxv1.Commit{
-				Sha:     cm.SHA,
-				Subject: cm.Subject,
-				Summary: protoSummary(cm.Summary),
-			})
+			pc := &sandboxv1.Commit{
+				Sha:        cm.SHA,
+				Subject:    cm.Subject,
+				Summary:    protoSummary(cm.Summary),
+				IssueLines: cm.IssueLines,
+			}
+			if !cm.Committed.IsZero() {
+				pc.Committed = timestamppb.New(cm.Committed)
+			}
+			c.Commits = append(c.Commits, pc)
 		}
 		if !t.Broken {
 			if name, common, err := exportRepoFor(ctx, t.Path); err == nil {
@@ -256,13 +261,6 @@ func (*sandboxAPI) ListSessions(ctx context.Context, _ *connect.Request[sandboxv
 // now.
 func spinningSessions() map[string]bool {
 	out := map[string]bool{}
-	wdSessionsMu.RLock()
-	for name, spinning := range wdSpinning {
-		if spinning {
-			out[name] = true
-		}
-	}
-	wdSessionsMu.RUnlock()
 	for _, s := range rexc.snapshot() {
 		if s.spinning {
 			out[s.Label] = true
@@ -398,7 +396,7 @@ func (*sandboxAPI) Watch(ctx context.Context, _ *connect.Request[sandboxv1.Watch
 	}
 
 	// The set of sessions and their spinning state have no change
-	// signal for tmux, so compare them each second.
+	// signal of their own here, so compare them each second.
 	var lastSessions string
 	sessionsKey := func() string {
 		var parts []string

@@ -1,4 +1,4 @@
-package main
+package prs
 
 import (
 	"context"
@@ -65,8 +65,8 @@ func newGitPRTestRemote(t *testing.T) (base, checkout string, run func(dir strin
 	return base, checkout, run
 }
 
-func newGitTestPRTracker(base, checkout string) *prTracker {
-	t := newPRTracker(prConfig{
+func newGitTestPRTracker(base string) *Tracker {
+	t := New(Config{
 		GitPoll: time.Hour,
 	})
 	// The first base fails, as public GitHub does for a private repo.
@@ -74,22 +74,32 @@ func newGitTestPRTracker(base, checkout string) *prTracker {
 		"file://" + filepath.Join(base, "missing"),
 		"file://" + base,
 	}
-	t.repos[checkout] = "o/r"
 	return t
+}
+
+// gitQueryOf is the query of branch in the checkout: the commit of the
+// branch there, and a commit time of now.
+func gitQueryOf(run func(string, ...string) string, checkout, branch string) Query {
+	return Query{
+		Repo:       "o/r",
+		Branch:     branch,
+		HeadSHA:    run(checkout, "rev-parse", "refs/heads/"+branch),
+		LastCommit: time.Now(),
+	}
 }
 
 func TestPRTrackerGit(t *testing.T) {
 	base, checkout, run := newGitPRTestRemote(t)
-	tr := newGitTestPRTracker(base, checkout)
+	tr := newGitTestPRTracker(base)
 	ctx := context.Background()
 
-	queries := []prQuery{
-		{Dir: checkout, Branch: "feat-a"},
-		{Dir: checkout, Branch: "feat-b"},
-		{Dir: checkout, Branch: "feat-c"},
-		{Dir: checkout, Branch: "feat-d"},
+	queries := []Query{
+		gitQueryOf(run, checkout, "feat-a"),
+		gitQueryOf(run, checkout, "feat-b"),
+		gitQueryOf(run, checkout, "feat-c"),
+		gitQueryOf(run, checkout, "feat-d"),
 	}
-	got := tr.lookup(ctx, queries)
+	got := tr.Lookup(ctx, queries)
 	if p := got[0]; p == nil || p.Number != 2 || p.State != "OPEN" || !p.ReviewUnknown {
 		t.Errorf("feat-a: got %+v, want open PR 2 with no review state", p)
 	}
@@ -109,14 +119,14 @@ func TestPRTrackerGit(t *testing.T) {
 	// The poll finds a new PR.
 	remote := filepath.Join(base, "o", "r.git")
 	run(remote, "update-ref", "refs/pull/5/head", run(remote, "rev-parse", "feat-d"))
-	changed := tr.changes()
+	changed := tr.Changes()
 	tr.pollGit(ctx, true)
 	select {
 	case <-changed:
 	default:
 		t.Fatal("changes not signalled")
 	}
-	if p := tr.lookupOne(ctx, checkout, "feat-d"); p == nil || p.Number != 5 {
+	if p := tr.LookupOne(ctx, gitQueryOf(run, checkout, "feat-d")); p == nil || p.Number != 5 {
 		t.Errorf("feat-d after poll: got %+v, want PR 5", p)
 	}
 }
@@ -124,14 +134,14 @@ func TestPRTrackerGit(t *testing.T) {
 // With maintner, the git poll is only for the repos that maintner does
 // not watch.
 func TestPRTrackerGitFallback(t *testing.T) {
-	base, checkout, _ := newGitPRTestRemote(t)
-	tr := newGitTestPRTracker(base, checkout)
+	base, checkout, run := newGitPRTestRemote(t)
+	tr := newGitTestPRTracker(base)
 	f := &fakeGHAPI{
 		prs: map[string][]fakePR{},
 	}
 	tr.apiURL = "http://maintner.test/api/gh"
 	tr.client.Transport = f
-	if p := tr.lookupOne(context.Background(), checkout, "feat-a"); p == nil || p.Number != 2 {
+	if p := tr.LookupOne(context.Background(), gitQueryOf(run, checkout, "feat-a")); p == nil || p.Number != 2 {
 		t.Fatalf("got %+v, want PR 2 from git", p)
 	}
 	if !tr.untracked["o/r"] {
@@ -144,25 +154,8 @@ func TestPRTrackerGitFallback(t *testing.T) {
 	}
 }
 
-func TestPRBadgeHTMLReviewUnknown(t *testing.T) {
-	got := prBadgeHTML(&pullRequest{
-		Repo:          "o/r",
-		Number:        7,
-		ReviewUnknown: true,
-	}, false)
-	for _, want := range []string{
-		`class="pr-badge pr-unknown"`,
-		`title="o/r#7 (review state not known)"`,
-		`>○</span>#7</a>`,
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("badge %q does not contain %q", got, want)
-		}
-	}
-}
-
 func TestGitPollDue(t *testing.T) {
-	tr := newPRTracker(prConfig{
+	tr := New(Config{
 		GitPoll:     15 * time.Minute,
 		GitPollIdle: 24 * time.Hour,
 	})
@@ -194,11 +187,11 @@ func TestGitPollDue(t *testing.T) {
 // does not ask before that.
 func TestPRTrackerGitPollActive(t *testing.T) {
 	base, checkout, run := newGitPRTestRemote(t)
-	tr := newGitTestPRTracker(base, checkout)
+	tr := newGitTestPRTracker(base)
 	tr.gitPoll = 15 * time.Minute
 	tr.gitPollIdle = 24 * time.Hour
 	ctx := context.Background()
-	if p := tr.lookupOne(ctx, checkout, "feat-d"); p != nil {
+	if p := tr.LookupOne(ctx, gitQueryOf(run, checkout, "feat-d")); p != nil {
 		t.Fatalf("got %+v, want no PR", p)
 	}
 	remote := filepath.Join(base, "o", "r.git")
@@ -206,7 +199,7 @@ func TestPRTrackerGitPollActive(t *testing.T) {
 
 	// The lookup asked about the repo just now.
 	tr.pollGit(ctx, false)
-	if p := tr.lookupOne(ctx, checkout, "feat-d"); p != nil {
+	if p := tr.LookupOne(ctx, gitQueryOf(run, checkout, "feat-d")); p != nil {
 		t.Fatalf("got %+v before the repo is due, want no PR", p)
 	}
 
@@ -215,7 +208,7 @@ func TestPRTrackerGitPollActive(t *testing.T) {
 	tr.gitPolled["o/r"] = time.Now().Add(-16 * time.Minute)
 	tr.mu.Unlock()
 	tr.pollGit(ctx, false)
-	if p := tr.lookupOne(ctx, checkout, "feat-d"); p == nil || p.Number != 5 {
+	if p := tr.LookupOne(ctx, gitQueryOf(run, checkout, "feat-d")); p == nil || p.Number != 5 {
 		t.Fatalf("got %+v after the repo is due, want PR 5", p)
 	}
 }

@@ -1,4 +1,4 @@
-package main
+package prs
 
 import (
 	"bytes"
@@ -21,12 +21,12 @@ import (
 // and the branches. The pull request of a branch is the one whose head
 // is the commit of the branch on GitHub or in the checkout.
 //
-// The poll is adaptive. It asks about a repo each prConfig.GitPoll
+// The poll is adaptive. It asks about a repo each Config.GitPoll
 // while one of its branches has a commit from the last prActiveWindow,
-// and else each prConfig.GitPollIdle.
+// and else each Config.GitPollIdle.
 //
 // The poll asks public GitHub first. For a private repo, public GitHub
-// refuses, and the poll asks the git proxy (see prConfig.GitProxy).
+// refuses, and the poll asks the git proxy (see Config.GitProxy).
 //
 // Git does not tell the title or the review state of a pull request. A
 // pull request without a merge ref is closed or merged, or it has
@@ -35,8 +35,8 @@ import (
 // gitQuery is one branch to find in a git poll.
 type gitQuery struct {
 	Branch string
-	// Dir is the checkout of the branch, or "".
-	Dir string
+	// HeadSHA is the commit of the branch in its checkout, or "".
+	HeadSHA string
 }
 
 // gitLsRemoteTimeout is the maximum time of one git ls-remote.
@@ -48,7 +48,7 @@ const prActiveWindow = 3 * time.Hour
 
 // gitPollLoop polls git until ctx is done. It wakes each t.gitPoll, and
 // asks about each repo that is due (see gitPollDue).
-func (t *prTracker) gitPollLoop(ctx context.Context) {
+func (t *Tracker) gitPollLoop(ctx context.Context) {
 	ticker := time.NewTicker(t.gitPoll)
 	defer ticker.Stop()
 	for {
@@ -63,7 +63,7 @@ func (t *prTracker) gitPollLoop(ctx context.Context) {
 
 // gitPollInterval returns the poll interval of a repo whose newest
 // commit on a tracked branch is at lastCommit.
-func (t *prTracker) gitPollInterval(lastCommit, now time.Time) time.Duration {
+func (t *Tracker) gitPollInterval(lastCommit, now time.Time) time.Duration {
 	if now.Sub(lastCommit) < prActiveWindow {
 		return t.gitPoll
 	}
@@ -73,21 +73,23 @@ func (t *prTracker) gitPollInterval(lastCommit, now time.Time) time.Duration {
 // gitPollDue reports whether a repo that the poll last asked about at
 // lastPoll is due at now. The ticker does not fire at exact times, thus a poll
 // that is due a short time after now is due now.
-func (t *prTracker) gitPollDue(lastPoll, lastCommit, now time.Time) bool {
+func (t *Tracker) gitPollDue(lastPoll, lastCommit, now time.Time) bool {
 	interval := t.gitPollInterval(lastCommit, now)
 	return now.Sub(lastPoll) >= interval-t.gitPoll/10
 }
 
 // pollGit refreshes the entries that come from git, with one git
 // ls-remote for each repo that is due, or for each repo if all is true.
-func (t *prTracker) pollGit(ctx context.Context, all bool) {
+func (t *Tracker) pollGit(ctx context.Context, all bool) {
 	t.mu.Lock()
-	byRepo := make(map[string][]prKey)
-	dirs := make(map[prKey]string)
+	byRepo := make(map[string][]key)
+	heads := make(map[key]string)
+	lastCommits := make(map[key]time.Time)
 	for k, e := range t.entries {
 		if t.viaGitLocked(k.Repo) {
 			byRepo[k.Repo] = append(byRepo[k.Repo], k)
-			dirs[k] = e.dir
+			heads[k] = e.head
+			lastCommits[k] = e.lastCommit
 		}
 	}
 	polled := maps.Clone(t.gitPolled)
@@ -98,7 +100,7 @@ func (t *prTracker) pollGit(ctx context.Context, all bool) {
 		if !all {
 			var lastCommit time.Time
 			for _, k := range keys {
-				if c := localCommitTime(dirs[k], k.Branch); c.After(lastCommit) {
+				if c := lastCommits[k]; c.After(lastCommit) {
 					lastCommit = c
 				}
 			}
@@ -109,8 +111,8 @@ func (t *prTracker) pollGit(ctx context.Context, all bool) {
 		queries := make([]gitQuery, len(keys))
 		for i, k := range keys {
 			queries[i] = gitQuery{
-				Branch: k.Branch,
-				Dir:    dirs[k],
+				Branch:  k.Branch,
+				HeadSHA: heads[k],
 			}
 		}
 		found, err := t.fetchGit(ctx, repo, queries)
@@ -139,7 +141,7 @@ func (t *prTracker) pollGit(ctx context.Context, all bool) {
 // fetchGit finds the pull request of each query in the GitHub repo
 // ("owner/name"). The result has the order of queries, with nil for a
 // branch with no pull request.
-func (t *prTracker) fetchGit(ctx context.Context, repo string, queries []gitQuery) ([]*pullRequest, error) {
+func (t *Tracker) fetchGit(ctx context.Context, repo string, queries []gitQuery) ([]*PR, error) {
 	var branches []string
 	for _, q := range queries {
 		if !slices.Contains(branches, q.Branch) {
@@ -175,10 +177,10 @@ func (t *prTracker) fetchGit(ctx context.Context, repo string, queries []gitQuer
 		}
 	}
 
-	out := make([]*pullRequest, len(queries))
+	out := make([]*PR, len(queries))
 	for i, q := range queries {
 		var shas []string
-		for _, sha := range []string{refs["refs/heads/"+q.Branch], localBranchSHA(q.Dir, q.Branch)} {
+		for _, sha := range []string{refs["refs/heads/"+q.Branch], q.HeadSHA} {
 			if sha != "" && !mainSHAs[sha] {
 				shas = append(shas, sha)
 			}
@@ -195,7 +197,7 @@ func (t *prTracker) fetchGit(ctx context.Context, repo string, queries []gitQuer
 		if best == 0 {
 			continue
 		}
-		pr := &pullRequest{
+		pr := &PR{
 			Repo:          repo,
 			Number:        best,
 			ReviewUnknown: true,
@@ -225,41 +227,11 @@ func parsePullRef(ref string) (n int32, kind string, ok bool) {
 	return int32(v), kind, true
 }
 
-// localBranchSHA returns the commit of branch in the checkout at dir,
-// or "".
-func localBranchSHA(dir, branch string) string {
-	if dir == "" {
-		return ""
-	}
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
-}
-
-// localCommitTime returns the committer date of the newest commit of
-// branch in the checkout at dir, or the zero time.
-func localCommitTime(dir, branch string) time.Time {
-	if dir == "" {
-		return time.Time{}
-	}
-	out, err := exec.Command("git", "-C", dir, "log", "-1", "--format=%ct", "refs/heads/"+branch, "--").Output()
-	if err != nil {
-		return time.Time{}
-	}
-	sec, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
-	if err != nil {
-		return time.Time{}
-	}
-	return time.Unix(sec, 0)
-}
-
 // lsRemote returns the commit of each pull request ref, main branch and
 // branch of repo on GitHub, keyed by the full ref name. It uses the git
 // URL that answered the last time. If there is none, or if it fails, it
 // tries each of t.gitBases.
-func (t *prTracker) lsRemote(ctx context.Context, repo string, branches []string) (map[string]string, error) {
+func (t *Tracker) lsRemote(ctx context.Context, repo string, branches []string) (map[string]string, error) {
 	t.mu.Lock()
 	last := t.gitURLs[repo]
 	t.mu.Unlock()

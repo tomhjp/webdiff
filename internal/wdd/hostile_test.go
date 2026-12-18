@@ -89,39 +89,59 @@ func TestSnapshotFromHostileSandbox(t *testing.T) {
 	}
 }
 
-func TestApplyDeltaFromHostileSandbox(t *testing.T) {
-	raw := [][]byte{[]byte("a"), []byte("b"), []byte("c")}
+func TestNextRowsFromHostileSandbox(t *testing.T) {
 	for _, m := range []*sandboxv1.StreamPaneResponse{
 		{Drop: -1},
 		{Keep: -1},
 		{Drop: 2, Keep: 2},
 		{Keep: 4},
 		{Drop: 1 << 30, Keep: 1 << 30},
+		{Reset_: true, Keep: 1},
 	} {
-		if _, err := applyDelta(raw, m); err == nil {
-			t.Errorf("applyDelta(%v): no error", m)
+		if _, _, err := nextRows(3, m, noLinks); err == nil {
+			t.Errorf("nextRows(%v): no error", m)
 		}
 	}
-	got, err := applyDelta(raw, &sandboxv1.StreamPaneResponse{
+	out, n, err := nextRows(3, &sandboxv1.StreamPaneResponse{
 		Drop:   1,
 		Keep:   2,
-		Append: [][]byte{[]byte("d")},
-	})
-	if err != nil || len(got) != 3 || string(got[0]) != "b" || string(got[2]) != "d" {
-		t.Errorf("applyDelta: %q, %v", got, err)
+		Append: [][]byte{[]byte("\x1b[31md\x1b[0m")},
+	}, noLinks)
+	if err != nil || n != 3 || out.GetDrop() != 1 || out.GetKeep() != 2 || len(out.GetAppend()) != 1 {
+		t.Fatalf("nextRows: %v, %d, %v", out, n, err)
 	}
-	// A reset with too many lines keeps the last maxTerminalLines.
+	if r := out.GetAppend()[0].GetRuns(); len(r) != 1 || r[0].GetText() != "d" || r[0].GetStyle().GetFg().GetIndexed() != 1 {
+		t.Errorf("row %v", r)
+	}
+	// A line that moves the cursor stays one row.
+	out, _, _ = nextRows(0, &sandboxv1.StreamPaneResponse{
+		Reset_: true,
+		Append: [][]byte{[]byte("a\x1b[5Bb\nc")},
+	}, noLinks)
+	if len(out.GetAppend()) != 1 {
+		t.Errorf("one raw line gave %d rows", len(out.GetAppend()))
+	}
+
+	// Too many lines: the oldest go, first the kept lines, then the
+	// first new lines.
 	many := make([][]byte, maxTerminalLines+10)
 	for i := range many {
 		many[i] = []byte("x")
 	}
 	many[len(many)-1] = []byte("last")
-	got, err = applyDelta(raw, &sandboxv1.StreamPaneResponse{
-		Reset_: true,
+	out, n, err = nextRows(5, &sandboxv1.StreamPaneResponse{
+		Keep:   5,
 		Append: many,
-	})
-	if err != nil || len(got) != maxTerminalLines || string(got[len(got)-1]) != "last" {
-		t.Errorf("reset: %d lines, %v", len(got), err)
+	}, noLinks)
+	if err != nil || n != maxTerminalLines || out.GetDrop() != 5 || out.GetKeep() != 0 || len(out.GetAppend()) != maxTerminalLines {
+		t.Errorf("too many: n %d, drop %d keep %d append %d, %v", n, out.GetDrop(), out.GetKeep(), len(out.GetAppend()), err)
+	}
+	out, n, _ = nextRows(maxTerminalLines, &sandboxv1.StreamPaneResponse{
+		Keep:   maxTerminalLines,
+		Append: [][]byte{[]byte("y"), []byte("z")},
+	}, noLinks)
+	if n != maxTerminalLines || out.GetDrop() != 2 || out.GetKeep() != maxTerminalLines-2 || len(out.GetAppend()) != 2 {
+		t.Errorf("full: n %d, drop %d keep %d append %d", n, out.GetDrop(), out.GetKeep(), len(out.GetAppend()))
 	}
 }
 

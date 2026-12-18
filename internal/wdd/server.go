@@ -23,6 +23,7 @@ import (
 	"github.com/tomhjp/webdiff/gen/webdiff/hub/v1alpha1/hubv1alpha1connect"
 	sandboxv1 "github.com/tomhjp/webdiff/gen/webdiff/sandbox/v1alpha1"
 	"github.com/tomhjp/webdiff/gen/webdiff/sandbox/v1alpha1/sandboxv1alpha1connect"
+	"github.com/tomhjp/webdiff/internal/prs"
 )
 
 // Config is the configuration of wdd. It comes from the workstation,
@@ -40,6 +41,13 @@ type Config struct {
 	// HTTPClient connects to the sandbox. nil is a client with no
 	// redirects.
 	HTTPClient *http.Client
+	// PRs configures the sources of the pull requests of the branches.
+	// With no source, wdd shows no pull requests.
+	PRs prs.Config
+	// ImportBranchIssues is the file of branch issues of the webdiff of
+	// before the split. wdd copies it when it has no branch issues of
+	// its own.
+	ImportBranchIssues string
 }
 
 // Limits on the data from the sandbox.
@@ -60,6 +68,10 @@ type Server struct {
 	sandbox sandboxv1alpha1connect.SandboxServiceClient
 	state   *stateStore
 	events  eventHub
+	// prs is nil when the config has no source of pull requests.
+	prs *prs.Tracker
+	// issues are the issues that the user wrote for each branch.
+	issues *prs.Store
 	// fetchMu serializes the fetches into each mirror.
 	fetchMu sync.Map // export repo -> *sync.Mutex
 	// legacyMu serializes moveLegacyDrafts.
@@ -93,12 +105,21 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{
+	issues, err := openBranchIssues(cfg.DataDir, cfg.ImportBranchIssues)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{
 		cfg: cfg,
 		sandbox: sandboxv1alpha1connect.NewSandboxServiceClient(cfg.HTTPClient, cfg.Sandbox,
 			connect.WithReadMaxBytes(maxSandboxMessage)),
-		state: st,
-	}, nil
+		state:  st,
+		issues: issues,
+	}
+	if cfg.PRs.Enabled() {
+		s.prs = prs.New(cfg.PRs)
+	}
+	return s, nil
 }
 
 // Handler returns the path and the handler of the hub service.
@@ -241,7 +262,18 @@ var errEventsLost = connect.NewError(connect.CodeUnavailable, errors.New("events
 
 // Run follows the events of the sandbox until ctx ends, and sends them
 // to the clients. It connects again after an error.
+//
+// Run returns when the pull request tracker has stopped too: its tail
+// of the maintner log removes its temporary files when it stops.
 func (s *Server) Run(ctx context.Context) {
+	if s.prs != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.prs.Run(ctx)
+		}()
+		defer func() { <-done }()
+	}
 	backoff := time.Second
 	for ctx.Err() == nil {
 		err := s.followSandbox(ctx)

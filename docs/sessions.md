@@ -14,6 +14,6 @@ Run the Rex server as a user service, so that sessions don't depend on webdiff:
 systemctl --user enable --now rex.socket
 ```
 
-`-terminal=tmux` starts new sessions in tmux instead. Sessions that already run in tmux keep working with either setting until they end.
+The sessions run only in Rex. webdiff no longer supports tmux. The `-terminal` flag is accepted and ignored, so that old service files still start.
 
-Webdiff doesn't try to replace your existing tools. If you need the full terminal experience, open the session in the Rex app (or `tmux a -t <name>-wd` for a tmux session). And if you need the full IDE experience you can still use your regular remote SSH workflows. In either case, webdiff seamlessly picks up the latest state when you come back to it.
+Webdiff doesn't try to replace your existing tools. If you need the full terminal experience, open the session in the Rex app. And if you need the full IDE experience you can still use your regular remote SSH workflows. In either case, webdiff seamlessly picks up the latest state when you come back to it.

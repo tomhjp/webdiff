@@ -26,7 +26,7 @@ code that classifies a path by prefix must test `worktreesRoot` **before**
 `rootDir` or every worktree looks like a repo named `wt`.
 
 A worktree's identity everywhere outside the filesystem is the flat slug
-`<repo>-<worktree>` (`worktreeSlug`): the URL (`/worktrees/<slug>/`), the tmux
+`<repo>-<worktree>` (`worktreeSlug`): the URL (`/worktrees/<slug>/`), the Rex
 session (`<slug>-wd`), the diff-cache dir, and the `(kind, name)` pair in the
 desktop-sync protocol. `repoRef.name` is that slug, *not* `filepath.Base(abs)`.
 Since the slug flattens two path segments it can't be split back into a path,

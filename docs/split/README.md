@@ -2,9 +2,11 @@ Keywords: webdiff, architecture, split, sandbox service, wdd, trustd, connect rp
 
 # Split webdiff into a sandbox service and a trusted server
 
-Status: **step 3 in progress.** The servers do slices A to D, with tests (see
-[Progress](#progress)). The clients do slice A (home and diff) on iOS and
-macOS. This doc is the tracker for the
+Status: **milestone 1, baseline parity done; cutover next** (see
+[Milestones](#milestones)). wdd serves a web UI made from the hub service, and
+it has the features of the old web UI, apart from the `aix` buttons (see
+[Progress](#progress)). The SwiftUI clients do slice A (home and diff) on iOS
+and macOS, and wait for milestone 3. This doc is the tracker for the
 requirements and the decisions of the overhaul. Change it when a requirement
 changes, and add a line to the [change log](#change-log).
 
@@ -36,10 +38,15 @@ Code (see also the layout in the top-level `README.md`):
   `git http-backend`), and `agent_socket.go` (the agent API).
 - `cmd/wdd`: `wdd serve` and `wdd ctl` (a CLI client for tests and
   for a look at the views). `internal/wdd`: the hub service that `wdd`
-  serves. `internal/tsauth`: the node allowlist. `internal/loopback`: the
-  checks of the development listeners.
-- `cmd/webdiff/split_test.go`: end-to-end tests of both services in one
-  process.
+  serves. `internal/wdd/web`: the web UI of `wdd` (D22).
+  `internal/prs`: the pull requests and the issues of the branches, for
+  `wdd` and the old web UI (D27). `internal/tsauth`: the node allowlist.
+  `internal/loopback`: the checks of the development listeners.
+- `cmd/webdiff/split_test.go`, `cmd/webdiff/split_web_test.go`: end-to-end
+  tests of both services and of the web UI in one process.
+- The parity check of milestone 1:
+  `~/investigations/2026-12-01-webdiff-web-parity/` (the harness, the
+  findings, and the `aix` workflows that the web UI leaves out).
 
 ## Goal
 
@@ -60,13 +67,28 @@ and keeps the credentials on the laptop:
    of the user. It gets the facts from the sandbox service, treats each byte as
    hostile, renders the view models, and keeps the state of the user (review
    drafts, branch issues, selections). It has no GitHub credentials.
-3. **The clients** are SwiftUI apps for macOS and iOS. They talk only to
-   `wdd`. They show structured data, not HTML. The Mac app does the GitHub
-   actions with the laptop credentials, through `aix`. Thus a privileged action
-   comes only from a click in trusted code, on facts that `wdd` computed,
-   and `aix` checks them again.
+3. **The clients** talk only to `wdd`. First, web browsers, with the web UI
+   that `wdd` serves (milestones 1 and 2). Later, SwiftUI apps for macOS and
+   iOS, which show structured data, not HTML (milestone 3). The Mac app does
+   the GitHub actions with the laptop credentials, through `aix`. Thus a
+   privileged action comes only from a click in trusted code, on facts that
+   `wdd` computed, and `aix` checks them again.
 
 The result has about the same features as today.
+
+## Milestones
+
+1. **The split on this host, with web browsers as the clients.** The sandbox
+   service and `wdd` run on the sandbox (`wdd` with `-insecure-same-node`).
+   `wdd` serves the web UI. No `aix` and no other laptop program: `aix` is a
+   part of the native clients. Steps: parity with the old web UI, side by side
+   and read-only (done, see Progress), then the cutover: one sandbox service on
+   the real cache dir, `wdd` as the only web UI, and the old web UI deleted.
+2. **`wdd` on its own workstation** (E7, S2, S3, S10), still with web
+   browsers as the clients.
+3. **The native clients.** The SwiftUI apps, with `aix -json` on the Mac for
+   the workflows in
+   `~/investigations/2026-12-01-webdiff-web-parity/client-workflows.md`.
 
 ## Requirements
 
@@ -109,7 +131,7 @@ decision, see [Open questions](#open-questions)).
 | E2 | Two services: the sandbox service (data) and the trusted service (view models and state of the user). | set |
 | E3 | Develop the SwiftUI apps with the CLI tools only: SwiftPM, `xcodebuild`, `simctl`, XcodeGen. No step needs the Xcode GUI. | set |
 | E4 | The generated Go and Swift code is in the repo. `buf` makes it on the sandbox, so the Mac only builds. | set |
-| E5 | The old web UI keeps working until the clients have the features of F1. | set |
+| E5 | The old web UI keeps working until the web UI of `wdd` has the features of F1 (milestone 1), not until the native clients have them. | set |
 | E6 | The clients are thin. Grouping, sorting, labels, diff and terminal rendering are in `wdd`, so the two apps do not each have a copy of them. | set |
 | E7 | `wdd` runs on a new regular workstation that is always on. | set |
 
@@ -121,7 +143,7 @@ decision, see [Open questions](#open-questions)).
 │ Mac app ─▶ aix ──┼─┐  │ wdd               │ ───────────────▶ │ webdiff          │
 │  (aix -json)     │ │  │  view models      │  smart HTTP      │  repostats       │
 └───────┬──────────┘ │  │  git mirrors      │                  │  export repos    │
-        │ Connect    │  │  git diff + delta │ ◀─────────────── │  Rex / tmux      │
+        │ Connect    │  │  git diff + delta │ ◀─────────────── │  Rex             │
         │ HTTPS      │  │  VT emulator      │  replies, Watch  │  history, agent  │
 ┌───────┴──────────┐ │  │  drafts, issues   │  stream          │  comments        │
 │ iPhone app       │ │  │  PR poll (no      │                  │  agent API       │
@@ -178,17 +200,29 @@ mirror.
 
 ### Terminals
 
-The sandbox service streams the scrollback of a pane as raw lines (tmux
-`capture-pane -e` or the Rex `vt` format), at most one capture each 750 ms.
-It sends a reset with all the lines, then drop, keep, and append deltas of the
+The agent sessions run in Rex only (D21). The sandbox service streams the
+scrollback of a pane as raw lines in the Rex `vt` format, at most one capture
+each 750 ms. The data connection of Rex tells it when the pane changed. It
+sends a reset with all the lines, then drop, keep, and append deltas of the
 raw lines (today's `streamDelta`), so a long scrollback does not go again at
-each change. `wdd` keeps the raw lines, runs the terminal emulator on them,
-and sends the changed rows to the clients with the same delta form: styled
-runs (text, colors, bold, faint, italic, underline, strike, inverse) and
-links. `file://` links into a checkout become file-view targets. Other links
-are a URL that the client opens only after a click and a confirmation (S6).
-Later, the libghostty-vt plan (`plans/GHOSTTY-PLAN.md`) can replace the
-emulator, with no change to the client API.
+each change.
+
+Each line of the `vt` format is complete: its styles end at the end of the
+line. Thus `wdd` runs the terminal emulator on each new line alone, and a line
+that the client keeps does not change. The change of the rows is the change
+of the lines: `wdd` keeps only the number of lines, renders only the appended
+lines, and sends the same drop and keep to the clients, with the rows as
+styled runs (text, colors, bold, faint, italic, underline, strike) and links
+(D19). A line that breaks the rule shows wrong, but only that line.
+`file://` links into a checkout become file-view targets. Other links are a
+URL that the client opens only after a click and a confirmation (S6).
+
+The data connection of Rex also streams the terminal itself (a snapshot in the
+snapshot format of Ghostty, then the output of the program). Only an emulator
+that reads that snapshot format can use it, which is libghostty-vt. A test
+ran libghostty-vt 1.0.2 in WebAssembly in `wdd`, and it restored a Rex
+snapshot correctly. It is not used: the line deltas give the same rows with
+much less code, and Rex formats 18,000 lines in less than 0.15 s.
 
 Input, resize, attach, restart, and stop are unary calls: client to `wdd`
 to the sandbox service.
@@ -303,10 +337,18 @@ review add, review diff, worktree create, and the history text. The
 | D14 | The drafts of the user from before the split (`review/<kind>-<name>.json`, no author) move to `wdd` one time, for all checkouts, the first time that `wdd` reads comments. After that, `wdd` shows a comment of the sandbox with no author as an agent comment, with the author `unknown`. | F6. No draft is lost in the change. Anything on the sandbox can write a comment with no author, so after the move such a comment must not show as the text of the user. |
 | D15 | `CommitWorkingTree` commits the files of the snapshot that the user saw: it fails if the snapshot SHA changed, and it leaves out the files that were too large for the snapshot. It adds the files in a private copy of the index, and commits only if the tree is the tree of the snapshot. Then it resets the real index to the new HEAD. | Commit what you saw. A test found that `git add -A` also committed a file that the diff did not show. An agent can change a file after the check of the snapshot. |
 | D16 | The sandbox service has two listeners: `-sandbox-api-port` on the Tailscale IPs with the node allowlist `-hub-nodes`, and `-sandbox-api-listen` on loopback with no identity check, for development. The loopback listener accepts only a request with a loopback `Host` (`internal/loopback`). `-web-ui=false` starts only the sandbox service, with no Tailscale. | The loopback listener gives the agents on the sandbox nothing that they do not have. The `Host` check stops a web page in a browser on the same host (DNS rebinding). A Mac test needs no Tailscale. |
-| D17 | `wdd` has `-port` (HTTPS from `tailscale cert`, with `-clients` and `-sandbox-node`) and `-dev-listen` (loopback, no TLS, no identity check, only a loopback `Host`). It refuses to start on the sandbox node, or with the sandbox as a client. | S3, S9. |
+| D17 | `wdd` has `-port` (HTTPS from `tailscale cert`, with `-clients` and `-sandbox-node`) and `-dev-listen` (loopback, no TLS, no identity check, only a loopback `Host`). It refuses to start on the sandbox node, or with the sandbox as a client. `-insecure-same-node` lets it start on the sandbox node, for tests before there is a workstation (`deploy/split-dev.sh`). | S3, S9. The sandbox can read and change all of `wdd` on its own node, so that setup is only for tests. |
 | D18 | Diffs: `wdd` renders up to 8 files at the same time. A selection that is a contiguous run of commits (with the working tree only if it ends at the last commit) is a diff of two trees. Other selections apply patches in a temporary index, as today. | 0.17 s for 4 files on this host, 0.2 s for 4 files on the tempvm Mac. |
-| D19 | `wdd` keeps up to 100,000 lines of a pane, renders the whole scrollback when it changes, and sends row deltas. `file://` links into a checkout become file targets; `http` and `https` links stay; others go. | As the stream of today. |
+| D19 | `wdd` keeps up to 100,000 lines of a pane. It renders each new line alone, and sends the line deltas of the sandbox as row deltas. `file://` links into a checkout become file targets; `http` and `https` links stay; others go. | As the stream of today. |
 | D20 | `aix` gets an optional `hub` line. With it, `aix review` reads and deletes the comments on `wdd` (Connect JSON with the standard library). Without it, `aix` uses the sandbox as today. | F8, while the web UI is there. |
+| D21 | The agent sessions run only in Rex. webdiff has no tmux code. The tests start a Rex server of their own. | The user's decision (2026-12-01). One kind of session and pane id. Rex tells when a pane changes and when a turn ends. |
+| D22 | `wdd` serves a web UI (`internal/wdd/web`) before the native clients, with the HTML, CSS, and app.js of the old web UI. The Go code makes the pages only from the methods of the hub service, and app.js calls the hub service with the Connect protocol (JSON, and the stream envelope for `Watch` and `StreamTerminal`). There is no second API. | The user's decision (2026-12-01): milestone 1 with web browsers as the clients. The web UI cannot do more than a native client, and the native clients get the same API. The old app.js kept most of its code. |
+| D23 | The web UI writes text from the sandbox only escaped (Go) or with `textContent` and the CSSOM (app.js). Terminal rows come to app.js as styled runs, not as HTML. The only `innerHTML` is the HTML of `?file=`, which `wdd` makes. The CSP is the strict CSP of safeweb, with inline styles. | The pages are on the origin of `wdd`, so markup from the sandbox would run with the power of a client of the hub service. |
+| D24 | The raw file view serves only PNG, JPEG, GIF, WebP, and BMP as such, other text as `text/plain`, and other files as a download, all with `Content-Security-Policy: sandbox`. | The bytes come from the sandbox, on the origin of `wdd`: an HTML or SVG file must not run there. |
+| D25 | The hub service and the GET routes that make a change (`/agent/`) refuse a request with `Sec-Fetch-Site` `cross-site` or `same-site`. The hub service is on the API mux of safeweb, which refuses form posts, and a Connect call needs a JSON or proto content type. | A page of another site in the same browser has the identity of the laptop for `wdd`. |
+| D26 | Milestone 1 has no `aix` buttons. The copy button of the path of a checkout stays. | `aix` is a part of the native clients. The workflows are in `client-workflows.md` of the parity investigation. |
+| D27 | The pull request tracker and the issue parser are in `internal/prs`, for `wdd` and the old web UI. The facts that select a query (the GitHub repo of the default remote, the branch, its commit, the commit times, and the lines of the commit messages that can name issues) come from repostats; for `wdd`, the sandbox service sends them (`Commit.committed`, `Commit.issue_lines`). `wdd` keeps the issues that the user wrote (`branch-issues.json` in its data dir; `-import-branch-issues` copies the old file one time). | One copy of the code during the change over. The sandbox picks only a repo and a branch, which `prs` checks; the hosts are those of the config of `wdd`. Only the issue lines of the messages go over the network, not the bodies. |
+| D28 | Generated files (the `linguist-generated` attribute in the `.gitattributes` of the target tree, or a "Code generated … DO NOT EDIT" header) have no lines in `GetDiff`; `GetDiffRequest.file` renders one file. Renamed files have `old_path`, and each diff of a file has the two paths and `-M`. | Parity with the uncommitted work of `main` (generated files, renames). The sandbox can collapse a file this way; the view shows that it is collapsed, with its line counts. |
 
 ## Open questions
 
@@ -331,9 +373,17 @@ notifications at turn end (APNs from `wdd`), `aix pull` from the Mac app.
    the Mac app with `aix -json`.
 4. **Clients.** Start with slice A on iOS and macOS as soon as slice A works
    on the servers, then follow the slices.
-5. **Change over.** Check parity with `current-api.md`. Rewrite
-   `docs/security.md` for the new model. Remove the HTML UI from the sandbox
-   and `aix browse`. Change the skill and `~/AGENTS.md` to the agent socket.
+5. **Web UI on `wdd` (milestone 1).** Done: `internal/wdd/web`, and the
+   parity check with the old web UI (see Progress).
+6. **Change over on this host (milestone 1).** One sandbox service on the real
+   cache dir (history, review comments, attachments), so that the drafts move
+   to `wdd` one time (D14) and the history is the history of today. `wdd`
+   serves the web UI on the Tailscale IPs. Remove the old web UI from the
+   sandbox, its assets and tests, and `aix browse`. Rewrite `docs/security.md`
+   for the new model. Change the skill and `~/AGENTS.md` to the agent socket.
+7. **`wdd` on its own workstation (milestone 2).**
+8. **Native clients (milestone 3).** Continue from slice A, with the
+   workflows of `client-workflows.md`.
 
 ## Progress
 
@@ -342,7 +392,7 @@ Servers (`go test ./...`, `cmd/webdiff/split_test.go`):
 | Slice | Sandbox RPCs | Hub RPCs | Tests |
 |---|---|---|---|
 | A: home, diff | `GetInfo`, `ListCheckouts`, `Watch`, `Snapshot`, `ListSessions`, `ListHistory`, git export | `GetHome`, `GetDiff`, `SaveSelection`, `Watch` | snapshot (no change to the checkout, same SHA for the same tree, large files left out), export (fetch only), home, diff (all selections, reset, commit view, saved selection, line numbers), diff with delta |
-| B: sessions | `StartSession`, `StreamPane`, `SendKey`, `SendText`, `SendToCheckout`, `ResizePane`, `AttachFile`, `ArchivePane`, `StopPane` | `GetSession`, `StartSession`, `StreamTerminal`, `SendKey`, `SendText`, `ResizeTerminal`, `AttachFile`, `ArchiveSession`, `StopSession` | start, session view, stream, input, stop, history text (private tmux server) |
+| B: sessions | `StartSession`, `StreamPane`, `SendKey`, `SendText`, `SendToCheckout`, `ResizePane`, `AttachFile`, `ArchivePane`, `StopPane` | `GetSession`, `StartSession`, `StreamTerminal`, `SendKey`, `SendText`, `ResizeTerminal`, `AttachFile`, `ArchiveSession`, `StopSession` | start, session view, stream, input, stop, history text (private Rex server) |
 | C: history, worktrees, commits, review, files | `GetHistory`, `SetHistoryLive`, `CreateWorktree`, `RemoveWorktree`, `RenameWorktree`, `RewordCommit`, `CommitWorkingTree`, `ListAgentComments`, `DeleteAgentComments`, `ReadPath` | `ListHistory`, `GetHistory`, `ForgetHistory`, worktrees, commits, `ListComments`, `SaveComment`, `DeleteComments`, `SendComments`, `GetFile`, `GetRawFile` | legacy drafts move, comments by path, edit of an agent comment, send to a session, files (snapshot and disk), reword, commit what you saw |
 | D: aix | | | `aix review` with a hub |
 
@@ -350,11 +400,36 @@ Also done: the agent API on a Unix socket (`agent_socket.go`, `-agent-socket`,
 default `<cache dir>/webdiff/agent.sock`, mode 0600): review add, diff, list,
 and delete, worktree create, and the history text.
 
-Not done on the servers: PRs and issues (`prTracker` and the issue parser are
-in `package main`; they move to an internal package), `SetBranchIssues`, and
-`-hub-nodes` and `-port` on real nodes (needs the workstation).
+Also done: PRs and issues (`internal/prs`, D27), `SetBranchIssues`,
+generated files and renames (D28).
+
+Not done on the servers: `-hub-nodes` and `-port` on real nodes (needs the
+workstation).
+
+Web UI of `wdd` (`internal/wdd/web`, `cmd/webdiff/split_web_test.go`, the JS
+tests in `internal/wdd/web/assets/*.test.cjs`): all pages of the old web UI
+(home, diff, commit view, stream and pane, start, files, raw, history), and
+all its actions through the hub service, except the `aix` buttons (D26). The
+parity check (`~/investigations/2026-12-01-webdiff-web-parity/`) found 17
+differences in its first run; all are fixed, expected for two instances side
+by side, or intended. The write paths pass in a browser (14 steps). Known
+differences: the file view has the github-dark colors and not the palette, and
+the pages with no diff are 100–170 ms slower (some sandbox calls for each
+page).
 
 ## How to run it
+
+The web UI of `wdd` is on the same listeners as the hub service: on this host
+`http://127.0.0.1:9420/` (development listener) and
+`https://<sandbox>.<tailnet>.ts.net:8443/` for the client nodes.
+
+To test the clients before there is a workstation, `deploy/split-dev.sh
+install` runs both services on the sandbox, next to the webdiff of today:
+the sandbox service from the checkout on 127.0.0.1:9419, and `wdd` with
+`-insecure-same-node` on port 8443 of the Tailscale IPs, for the client nodes
+in `~/.config/webdiff-split/env`. `deploy/split-dev.sh deploy` builds and
+restarts both after a change. The sandbox can read and change all of that
+`wdd`, so it is only for tests.
 
 On the sandbox, the current webdiff with the sandbox service (the web UI does
 not change):
@@ -396,7 +471,7 @@ Mac with `wdd` and the sandbox service on the same Mac):
 | Home (repos, worktree groups, sessions, settings) | done, screenshot |
 | Diff (delta look, changes picker, commit view, full context, commit messages) | done, screenshot |
 | Comments (tap a line or a file, bubbles in the diff, the comments sheet, send to the agent) | done, builds; not run against a server yet |
-| Session (terminal stream, keys, message, restart, stop, new agent, resize) | done, builds; the Mac VM has no tmux or Rex, so not run (the Go test covers the servers) |
+| Session (terminal stream, keys, message, restart, stop, new agent, resize) | done, builds; the Mac VM has no Rex, so not run (the Go test covers the servers) |
 | History (list, view, resume, forget) | done, builds |
 | Files (directories, syntax colors, Markdown) | done, screenshot |
 | Mac: `aix -json push` and `aix -json review`, with the plan in a dialog of the app | done, builds; not run (no `aix` config on the VM) |
@@ -489,3 +564,14 @@ Raw logs: `~/investigations/2026-11-28-webdiff-split-validation/`.
   keeps the counts. A slow event stream ends with an error, not with a lost
   event. The loopback listeners check the `Host` (D16, D17). The clients
   open only http and https URLs.
+- 2026-12-01: No more tmux (D21). The terminal stream renders only the new
+  lines (D19), not the whole scrollback at each change: about 460 ms for
+  100,000 lines before.
+- 2026-12-01: Milestones (the user's decision): first the split on this host
+  with web browsers as the clients and no `aix` (milestone 1), then `wdd` on
+  its own workstation, then the native clients. `wdd` serves a web UI from the
+  hub service (D22 to D26). PRs and issues in `internal/prs` (D27); generated
+  files and renames in `wdd` (D28); `SessionView.spinning`,
+  `DiffView.branch_prefix`, `FileView.display_path`. The parity check with the
+  old web UI, side by side and read-only, in
+  `~/investigations/2026-12-01-webdiff-web-parity/`.

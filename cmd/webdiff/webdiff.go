@@ -23,6 +23,7 @@ import (
 
 	terminal "github.com/buildkite/terminal-to-html/v3"
 	"github.com/tomhjp/webdiff/internal/gitindex"
+	"github.com/tomhjp/webdiff/internal/prs"
 	"github.com/tomhjp/webdiff/internal/repostats"
 	"tailscale.com/safeweb"
 )
@@ -90,11 +91,11 @@ var defaultBranchPrefix string
 // their agent sessions (see writeRepoActionsGroup).
 var onMainRepos = map[string]bool{}
 
-// agentCmd is the full shell command spawned in each repo's tmux pane
+// agentCmd is the full shell command spawned in each repo's agent pane
 // (e.g. "claude" or "opencode --foo --bar"); set from the -agent flag in
 // main. agentName is the first whitespace-separated token, used for the
-// header button label, status messages, and matched against tmux's
-// pane_current_command for readiness detection. Both are the *default*
+// header button label, status messages, and matched against the
+// foreground process for readiness detection. Both are the *default*
 // — a session started from the UI can pick any knownAgents entry.
 var (
 	agentCmd  = "claude"
@@ -111,7 +112,7 @@ var knownAgents = map[string]string{
 }
 
 // resolveAgent maps an `?agent=` id to the command to spawn and the
-// name tmux will report for it. Anything unknown — including "" —
+// name the process will have. Anything unknown — including "" —
 // falls back to the -agent flag's value, so a hand-edited URL degrades
 // to the default rather than erroring.
 func resolveAgent(id string) (name, cmd string) {
@@ -975,23 +976,23 @@ type branchGroup struct {
 	Worktrees []repostats.Target
 	// PRs are the pull requests of the worktrees, in the order of
 	// Worktrees. A worktree with no pull request has no entry.
-	PRs []*pullRequest
+	PRs []*prs.PR
 	// Issues are the GitHub issues of the branch.
 	Issues groupIssues
 }
 
 // lookupGroupPRs sets the PRs of each group.
 func lookupGroupPRs(ctx context.Context, groups []branchGroup) {
-	var queries []prQuery
+	if prTracker == nil {
+		return
+	}
+	var queries []prs.Query
 	for _, g := range groups {
 		for _, target := range g.Worktrees {
-			queries = append(queries, prQuery{
-				Dir:    target.Path,
-				Branch: target.Branch,
-			})
+			queries = append(queries, targetPRQuery(target))
 		}
 	}
-	found := prs.lookup(ctx, queries)
+	found := prTracker.Lookup(ctx, queries)
 	for i := range groups {
 		for range groups[i].Worktrees {
 			if pr := found[0]; pr != nil {
@@ -1421,7 +1422,7 @@ func icon(id string) string {
 // full directory — and CSS (.title-short/.title-full) picks one by
 // viewport width: the short name on phones, the full path on large
 // screens where the extra width is free disambiguation between repos
-// and their worktrees. With no dir (e.g. an arbitrary tmux pane) only
+// and their worktrees. With no dir (e.g. an arbitrary Rex pane) only
 // the label is emitted.
 func writeTitle(b *strings.Builder, label, dir string) {
 	if dir == "" {
@@ -1455,7 +1456,7 @@ func writeHeadingTitleRow(ctx context.Context, b *strings.Builder, ref repoRef, 
 	b.WriteString(`</span>`)
 	branch := currentBranch(ref.abs)
 	b.WriteString(`<span class="head-meta">`)
-	b.WriteString(headMetaHTML(branch, prs.lookupOne(ctx, ref.abs, branch), stats))
+	b.WriteString(headMetaHTML(branch, lookupPR(ctx, ref.kind, ref.name), stats))
 	b.WriteString(`</span></div>`)
 }
 
@@ -1464,7 +1465,7 @@ func writeHeadingTitleRow(ctx context.Context, b *strings.Builder, ref repoRef, 
 // the stats HTML. The pane stream sends the same HTML when the branch,
 // the pull request or the stats change, so the stream page can replace
 // it.
-func headMetaHTML(branch string, pr *pullRequest, stats string) string {
+func headMetaHTML(branch string, pr *prs.PR, stats string) string {
 	return `<span class="head-branch">` + template.HTMLEscapeString(branch) + `</span>` + prBadgeHTML(pr, false) + stats
 }
 
@@ -1526,7 +1527,7 @@ type worktreeEntry struct {
 
 // worktreeSlug maps a checkout's absolute path to the identity webdiff
 // uses everywhere a single safe token is needed: the URL slug in
-// /worktrees/<slug>/, the `<slug>-wd` tmux session name, and the diff
+// /worktrees/<slug>/, the `<slug>-wd` Rex session name, and the diff
 // cache dir. Managed worktrees live two levels down, at
 // `<worktreesRoot>/<repo>/<leaf>`, and flatten to "<repo>-<leaf>";
 // anything else — a plain repo, or a path that isn't exactly two levels
@@ -1539,7 +1540,7 @@ type worktreeEntry struct {
 // handleWorktreeCreate rejects a slug that's already taken.
 //
 // The depth check has to be exact, not a prefix test: repoSessionName
-// feeds this paths that tmux reported, which may be stale or arbitrary.
+// feeds this paths that may be stale or arbitrary.
 // worktreesRoot is inside rootDir, so it must be tested first.
 func worktreeSlug(abs string) string {
 	abs = filepath.Clean(abs)
@@ -1601,7 +1602,7 @@ func managedWorktreePaths() []string {
 
 // allManagedRefs returns a repoRef for every repo and worktree webdiff
 // manages, for callers that need to search by something other than the
-// URL slug (a tmux session name, typically).
+// URL slug (a Rex session name, typically).
 func allManagedRefs() []repoRef {
 	var out []repoRef
 	if entries, err := os.ReadDir(rootDir); err == nil {
@@ -1675,7 +1676,7 @@ func worktreeParentRepo(wtPath string) (string, bool) {
 
 // homeSession is one row in a home page session list: a live pane, or an
 // agent session that we remember as running but that is no longer in
-// tmux (see stoppedSessions).
+// Rex (see stoppedSessions).
 type homeSession struct {
 	Session string // session name, used to find the repo or worktree
 	Label   string // "session:window.pane" for a live pane, else the name
@@ -1708,7 +1709,7 @@ func homeSessions(ctx context.Context, now time.Time) []homeSession {
 	// watcher's maps: those are populated by a 1 Hz poll, so a session
 	// that's live but not yet polled (or polled since a webdiff restart)
 	// would render as both a live and a stopped row. This also gets the
-	// tmux-down case right — listAllPanes returns no panes, so everything
+	// Rex-down case right — listAllPanes returns no panes, so everything
 	// we remember correctly reads as stopped.
 	liveNames := make(map[string]bool, len(panes))
 	for _, p := range panes {
@@ -1756,7 +1757,7 @@ func homeSessions(ctx context.Context, now time.Time) []homeSession {
 // rows for the spinner poll, so leaving it off keeps them
 // out of it without the JS needing to know they exist.
 func writeSessionRow(b *strings.Builder, s homeSession, nested bool) {
-	cls := "dir-row tmux-row"
+	cls := "dir-row pane-row"
 	if nested {
 		cls += " session-row"
 	}
@@ -1792,9 +1793,9 @@ func writeSessionRow(b *strings.Builder, s homeSession, nested bool) {
 	fmt.Fprintf(b, `<span class="dir-branch">%s</span></a>`, template.HTMLEscapeString(s.When))
 }
 
-// formatLastUsed renders a tmux activity timestamp as a short relative
+// formatLastUsed renders an activity timestamp as a short relative
 // string for the listing's right column. Empty when ts is zero so the
-// "no data" case (older tmux, or unparseable field) doesn't show a
+// "no data" case doesn't show a
 // misleading "55y" relative to the unix epoch.
 func formatLastUsed(ts int64, now time.Time) string {
 	if ts == 0 {
@@ -2243,7 +2244,7 @@ func gzipMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// paneRepoURL derives the diff page URL from a tmux session label of
+// paneRepoURL derives the diff page URL from a session label of
 // the form "<slug>-wd" or "<slug>-wd:<window>" (or the same with a
 // session number after "-wd") by searching every managed ref for the
 // one whose repoSessionName matches (which also handles names
@@ -2263,7 +2264,7 @@ func paneRepoURL(label string) string {
 	return ""
 }
 
-// renderRepoStreamPage renders the live tail of the tmux pane paired
+// renderRepoStreamPage renders the live tail of the agent pane paired
 // with one repo or worktree. Mounted at /stream/ as a prefix handler
 // so the URL suffix is the diff URL (/repos/<name>/ or
 // /worktrees/<name>/) — the ref and the `?n=` session number (see
@@ -2524,7 +2525,9 @@ func computeXterm256CSS() string {
 
 func main() {
 	agentFlag := flag.String("agent", "claude", "agent command spawned in each repo's agent session; the first whitespace-separated token is used as the display name")
-	terminalFlag := flag.String("terminal", "auto", "where new agent sessions run: rex, tmux, or auto (rex if the rex command is installed); sessions already running in tmux keep working either way")
+	// -terminal is not used now: the agent sessions run in Rex. The flag
+	// stays, so that old service files still start.
+	flag.String("terminal", "rex", "not used; the agent sessions run in Rex")
 	rexSocketFlag := flag.String("rex-socket", defaultRexSocket(), "Unix socket of the Rex server")
 	branchPrefixFlag := flag.String("branch-prefix", "", "default branch prefix to prepopulate when creating worktrees and hide on the home page")
 	onMainFlag := flag.String("develop-on-main", "", "comma-separated repos under the root that are developed directly on main; the home page shows them above the repos section with their branch and diff stats, and shows the other repos with buttons to start a worktree or an agent")
@@ -2539,6 +2542,7 @@ func main() {
 	hubNodesFlag := flag.String("hub-nodes", "", "comma-separated stable node IDs of the wdd nodes that can use the sandbox service")
 	webUIFlag := flag.Bool("web-ui", true, "serve the web UI on the Tailscale IPs; with -web-ui=false, webdiff serves only the sandbox service of -sandbox-api-listen, and needs no Tailscale (for development)")
 	agentSocketFlag := flag.String("agent-socket", "", "Unix socket of the agent API (review comments, worktree create, history text) for the agents on the sandbox; empty is <cache dir>/webdiff/agent.sock, and \"off\" turns it off")
+	pullFlag := flag.Bool("pull", true, "pull the repos under the root each day (see pull.go); turn it off for a second webdiff on the same root")
 	sandboxAPIListenFlag := flag.String("sandbox-api-listen", "", "loopback address (e.g. 127.0.0.1:9419) of a sandbox service with no identity check, for development; empty turns it off")
 	flag.Parse()
 	args := flag.Args()
@@ -2633,16 +2637,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "initial repo stats:", err)
 		os.Exit(1)
 	}
-	startRepoPuller(context.Background(), filepath.Join(cacheRoot, "pull.json"))
-	branchIssues = loadBranchIssueStore(defaultBranchIssuesPath())
-	if c := (prConfig{
+	if *pullFlag {
+		startRepoPuller(context.Background(), filepath.Join(cacheRoot, "pull.json"))
+	}
+	branchIssues = prs.LoadStore(defaultBranchIssuesPath())
+	if c := (prs.Config{
 		Maintner:    strings.TrimSpace(*maintnerFlag),
 		GitPoll:     *prPollFlag,
 		GitPollIdle: *prPollIdleFlag,
 		GitProxy:    strings.TrimSpace(*gitProxyFlag),
-	}); c.enabled() {
-		prs = newPRTracker(c)
-		startPRTracker(prs)
+	}); c.Enabled() {
+		prTracker = prs.New(c)
+		startPRTracker(prTracker)
 	}
 
 	browserMux := http.NewServeMux()
@@ -2659,20 +2665,10 @@ func main() {
 	browserMux.HandleFunc("/history/", handleHistory)
 	browserMux.HandleFunc("/", renderHomeHandler)
 
-	switch *terminalFlag {
-	case "rex", "tmux", "auto":
-	default:
-		fmt.Fprintf(os.Stderr, "-terminal must be rex, tmux, or auto, not %q\n", *terminalFlag)
-		os.Exit(2)
-	}
-	_, rexErr := exec.LookPath("rex")
-	if *terminalFlag == "rex" || rexErr == nil {
-		// Rex sessions are followed even when new ones go to tmux, so
-		// that switching the flag doesn't hide running sessions.
-		rexc = newRexClient(*rexSocketFlag)
-		go rexc.run(context.Background())
-		rexSpawn = *terminalFlag != "tmux"
-	}
+	// The agent sessions run in Rex. The client connects again until
+	// the Rex server is there.
+	rexc = newRexClient(*rexSocketFlag)
+	go rexc.run(context.Background())
 	startSessionWatcher(context.Background())
 
 	agentSocket := *agentSocketFlag

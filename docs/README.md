@@ -9,7 +9,7 @@ out of date. If a doc and the code do not agree, the code is correct.
 - [split/](split/README.md): the design of the split into a sandbox service
   and a trusted server, with SwiftUI clients (in progress).
 - [install.md](install.md): install webdiff, and its flags.
-- [sessions.md](sessions.md): agent sessions in Rex or tmux, and more than one
+- [sessions.md](sessions.md): agent sessions in Rex, and more than one
   agent for each checkout.
 - [selecting-changes.md](selecting-changes.md): select commits on the diff
   page, the commit view, and edit commit messages.
