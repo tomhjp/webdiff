@@ -255,102 +255,88 @@ func fetchPullHead(repo, remote string, n int) (string, error) {
 	return ref, nil
 }
 
-// handleWorktreeCreate creates a managed worktree at
+// worktreeCreate is a request to create a managed worktree.
+type worktreeCreate struct {
+	// Repo is the name of the repo or managed worktree to start from,
+	// and Kind is "repos" (the default) or "worktrees".
+	Repo   string `json:"repo"`
+	Kind   string `json:"kind"`
+	Branch string `json:"branch"`
+	// FromMain starts a new branch from main, not from HEAD of Repo.
+	FromMain bool `json:"fromMain"`
+	// PR is the number of a GitHub pull request. The new branch
+	// starts at the head of the pull request, from
+	// refs/pull/<PR>/head of the default remote. This also works
+	// for a pull request from a fork. The default branch name is
+	// "review/pr-<PR>".
+	PR int `json:"pr"`
+}
+
+// createWorktree creates a managed worktree at
 // `<worktreesRoot>/<repo>/<leaf>` from a repo or managed worktree,
-// and reports it under the flattened `<repo>-<leaf>` slug (see
-// worktreeSlug). If the branch already exists locally git just checks it
+// and returns its flattened `<repo>-<leaf>` slug (see worktreeSlug),
+// its path, and whether it is new. If the worktree is there already,
+// it returns it. If the branch already exists locally git just checks it
 // out into the new worktree; otherwise it's created via `-b` from the
 // fetched <remote>/main or <remote>/master (when "from main" is set), the current HEAD, or
 // <remote>/<branch> if the branch already exists on the remote. The
 // remote is resolved via defaultRemote rather than hardcoding "origin".
-func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		Repo     string `json:"repo"`
-		Kind     string `json:"kind"`
-		Branch   string `json:"branch"`
-		FromMain bool   `json:"fromMain"`
-		// PR is the number of a GitHub pull request. The new branch
-		// starts at the head of the pull request, from
-		// refs/pull/<PR>/head of the default remote. This also works
-		// for a pull request from a fork. The default branch name is
-		// "review/pr-<PR>".
-		PR int `json:"pr"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
+// An error is an actionError.
+func createWorktree(ctx context.Context, req worktreeCreate) (name, wtPath string, created bool, err error) {
 	req.Repo = strings.TrimSpace(req.Repo)
 	req.Branch = strings.TrimSpace(req.Branch)
 	if req.PR < 0 {
-		http.Error(w, "bad pull request number", http.StatusBadRequest)
-		return
+		return "", "", false, actionErrorf(http.StatusBadRequest, "bad pull request number")
 	}
 	if req.PR > 0 && req.Branch == "" {
 		req.Branch = "review/pr-" + strconv.Itoa(req.PR)
 	}
 	if req.Repo == "" || req.Branch == "" {
-		http.Error(w, "repo and branch required", http.StatusBadRequest)
-		return
+		return "", "", false, actionErrorf(http.StatusBadRequest, "repo and branch required")
 	}
 	if req.Kind == "" {
 		req.Kind = "repos"
 	}
 	ref, ok := resolveRepoRef("/" + req.Kind + "/" + req.Repo + "/")
 	if !ok || !isGitRepo(ref.abs) {
-		http.Error(w, "unknown repo", http.StatusNotFound)
-		return
+		return "", "", false, actionErrorf(http.StatusNotFound, "unknown repo")
 	}
 	leaf := worktreeLeaf(req.Branch)
 	if leaf == "" {
-		http.Error(w, "branch name has no usable characters", http.StatusBadRequest)
-		return
+		return "", "", false, actionErrorf(http.StatusBadRequest, "branch name has no usable characters")
 	}
 	parent := ref.name
 	if ref.kind == "worktrees" {
 		var found bool
 		parent, found = worktreeParentRepo(ref.abs)
 		if !found {
-			http.Error(w, "worktree has no parent repo", http.StatusBadRequest)
-			return
+			return "", "", false, actionErrorf(http.StatusBadRequest, "worktree has no parent repo")
 		}
 	}
-	name := parent + "-" + leaf
-	wtPath := filepath.Join(worktreesRoot, parent, leaf)
+	name = parent + "-" + leaf
+	wtPath = filepath.Join(worktreesRoot, parent, leaf)
 	if _, err := os.Stat(wtPath); err == nil {
-		writeJSON(w, http.StatusOK, map[string]string{
-			"url":  webURL + "/worktrees/" + name + "/",
-			"path": wtPath,
-		})
-		return
+		return name, wtPath, false, nil
 	}
 	// Slugs flatten two path segments, so distinct paths can collide.
 	// Refuse rather than shadow an existing worktree, which resolveRepoRef
 	// would then resolve to whichever sorts first.
 	for _, wt := range listManagedWorktrees() {
 		if wt.Name == name {
-			http.Error(w, "worktree slug "+name+" is already taken by "+wt.Path, http.StatusConflict)
-			return
+			return "", "", false, actionErrorf(http.StatusConflict, "worktree slug %s is already taken by %s", name, wt.Path)
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(wtPath), 0700); err != nil {
-		http.Error(w, "cannot create worktree parent dir: "+err.Error(), http.StatusInternalServerError)
-		return
+		return "", "", false, actionErrorf(http.StatusInternalServerError, "cannot create worktree parent dir: %v", err)
 	}
 
 	remote, hasRemote := defaultRemote(ref.abs)
 	if req.PR > 0 && !hasRemote {
-		http.Error(w, "the repo has no remote to fetch the pull request from", http.StatusBadRequest)
-		return
+		return "", "", false, actionErrorf(http.StatusBadRequest, "the repo has no remote to fetch the pull request from")
 	}
 	if hasRemote {
 		if err := fetchRemoteMain(ref.abs, remote); err != nil {
-			http.Error(w, "fetch remote main: "+err.Error(), http.StatusBadGateway)
-			return
+			return "", "", false, actionErrorf(http.StatusBadGateway, "fetch remote main: %v", err)
 		}
 		if req.PR == 0 {
 			exec.Command("git", "-C", ref.abs, "fetch", remote, req.Branch).Run()
@@ -367,8 +353,7 @@ func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	} else if req.PR > 0 {
 		prRef, err := fetchPullHead(ref.abs, remote, req.PR)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
+			return "", "", false, actionErrorf(http.StatusBadGateway, "%v", err)
 		}
 		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", "-b", req.Branch, wtPath, prRef)
 	} else if remoteExists {
@@ -385,14 +370,32 @@ func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", "-b", req.Branch, wtPath)
 	}
 	if out, err := addCmd.CombinedOutput(); err != nil {
-		http.Error(w, "git worktree add failed: "+strings.TrimSpace(string(out)), http.StatusBadGateway)
-		return
+		return "", "", false, actionErrorf(http.StatusBadGateway, "git worktree add failed: %s", strings.TrimSpace(string(out)))
 	}
 	if statsManager != nil {
-		if err := statsManager.RefreshDiscovery(r.Context()); err != nil {
-			http.Error(w, "refresh worktree stats: "+err.Error(), http.StatusInternalServerError)
-			return
+		if err := statsManager.RefreshDiscovery(ctx); err != nil {
+			return "", "", false, actionErrorf(http.StatusInternalServerError, "refresh worktree stats: %v", err)
 		}
+	}
+	return name, wtPath, true, nil
+}
+
+// handleWorktreeCreate is the agent API of createWorktree: a POST of a
+// worktreeCreate. The reply has the path and the URL of the diff page.
+func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req worktreeCreate
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	name, wtPath, _, err := createWorktree(r.Context(), req)
+	if err != nil {
+		http.Error(w, err.Error(), httpStatus(err))
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"url":  webURL + "/worktrees/" + name + "/",
@@ -400,37 +403,19 @@ func handleWorktreeCreate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleWorktreeRemove tears down a managed worktree: kills its agent
-// session (if any), runs `git worktree remove --force` so uncommitted
+// removeWorktree tears down a managed worktree: kills its agent
+// sessions (if any), runs `git worktree remove --force` so uncommitted
 // throwaway work doesn't block teardown, and wipes the warm diff
 // cache for it. Falls back to RemoveAll for the dir if git left
-// anything behind (e.g. a manually-corrupted worktree).
-func handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		Name string `json:"name"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	ref, ok := resolveRepoRef("/worktrees/" + req.Name + "/")
-	if !ok || ref.kind != "worktrees" {
-		http.Error(w, "unknown worktree", http.StatusNotFound)
-		return
-	}
-	ctx := r.Context()
-
+// anything behind (e.g. a manually-corrupted worktree). An error is an
+// actionError.
+func removeWorktree(ctx context.Context, ref repoRef) error {
 	for _, sessName := range checkoutSessionNames(ctx, ref.abs) {
 		// Removing the worktree kills the session and the scrollback with
 		// it; archive it first so the history survives the teardown.
 		snapshotSessionHistory(ctx, sessName)
 		if err := killSession(ctx, sessName); err != nil {
-			http.Error(w, "kill session: "+err.Error(), http.StatusBadGateway)
-			return
+			return actionErrorf(http.StatusBadGateway, "kill session: %v", err)
 		}
 	}
 	// Outside the loop above: the usual order is that the session died on
@@ -475,7 +460,32 @@ func handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
 	// clean. Cheap — one tiny git call per repo.
 	pruneAllRepos()
 	if err := statsManager.RefreshDiscovery(ctx); err != nil {
-		http.Error(w, "refresh repo stats: "+err.Error(), http.StatusInternalServerError)
+		return actionErrorf(http.StatusInternalServerError, "refresh repo stats: %v", err)
+	}
+	return nil
+}
+
+// handleWorktreeRemove is the agent API of removeWorktree: a POST of
+// {"name": "<slug>"}.
+func handleWorktreeRemove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	ref, ok := resolveRepoRef("/worktrees/" + req.Name + "/")
+	if !ok || ref.kind != "worktrees" {
+		http.Error(w, "unknown worktree", http.StatusNotFound)
+		return
+	}
+	if err := removeWorktree(r.Context(), ref); err != nil {
+		http.Error(w, err.Error(), httpStatus(err))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

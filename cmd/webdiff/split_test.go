@@ -927,3 +927,67 @@ func TestAgentSocket(t *testing.T) {
 		t.Errorf("pane input: %d", resp.StatusCode)
 	}
 }
+
+// TestSplitWorktrees checks the worktree RPCs of the sandbox service,
+// and the Connect codes of their errors.
+func TestSplitWorktrees(t *testing.T) {
+	e := newSplitEnv(t, plainGitConfig(t))
+	ctx := context.Background()
+	// A repo with no remote: the create fetches no main branch.
+	local := filepath.Join(rootDir, "local")
+	selectionGit(t, rootDir, "init", "-q", "-b", "main", local)
+	selectionGit(t, local, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "base")
+	if err := statsManager.RefreshDiscovery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	create := func() *sandboxv1.CreateWorktreeResponse {
+		t.Helper()
+		resp, err := e.sandbox.CreateWorktree(ctx, connect.NewRequest(&sandboxv1.CreateWorktreeRequest{
+			From:   protoRef("repos", "local"),
+			Branch: "one",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.Msg
+	}
+	first := create()
+	want := filepath.Join(worktreesRoot, "local", "one")
+	if !first.GetCreated() || first.GetPath() != want || first.GetRef().GetName() != "local-one" {
+		t.Fatalf("create: %v", first)
+	}
+	if again := create(); again.GetCreated() || again.GetPath() != want {
+		t.Fatalf("create again: %v", again)
+	}
+
+	_, err := e.sandbox.RenameWorktree(ctx, connect.NewRequest(&sandboxv1.RenameWorktreeRequest{
+		Ref:    first.GetRef(),
+		Branch: "bad name",
+	}))
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("rename to a bad name: %v", err)
+	}
+	renamed, err := e.sandbox.RenameWorktree(ctx, connect.NewRequest(&sandboxv1.RenameWorktreeRequest{
+		Ref:    first.GetRef(),
+		Branch: "two",
+	}))
+	if err != nil || renamed.Msg.GetRef().GetName() != "local-two" || renamed.Msg.GetOldBranch() != "one" {
+		t.Fatalf("rename: %v, %v", renamed, err)
+	}
+
+	remove := func() error {
+		_, err := e.sandbox.RemoveWorktree(ctx, connect.NewRequest(&sandboxv1.RemoveWorktreeRequest{
+			Ref: renamed.Msg.GetRef(),
+		}))
+		return err
+	}
+	if err := remove(); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := os.Stat(renamed.Msg.GetPath()); !os.IsNotExist(err) {
+		t.Errorf("the worktree is still there: %v", err)
+	}
+	if err := remove(); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Errorf("remove again: %v", err)
+	}
+}

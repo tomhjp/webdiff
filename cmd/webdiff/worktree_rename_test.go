@@ -2,12 +2,9 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -36,14 +33,14 @@ func renameTestWorktree(t *testing.T) (string, string) {
 	return repo, wt
 }
 
-func requestWorktreeRename(name, branch string) *httptest.ResponseRecorder {
-	body, _ := json.Marshal(map[string]string{
-		"name":   name,
-		"branch": branch,
-	})
-	w := httptest.NewRecorder()
-	handleWorktreeRename(w, httptest.NewRequest(http.MethodPost, "/api/worktrees/rename", strings.NewReader(string(body))))
-	return w
+// requestWorktreeRename renames the worktree name, and returns the new
+// path, the HTTP status of the result, and the error.
+func requestWorktreeRename(name, branch string) (string, int, error) {
+	path, err := renameManagedWorktree(context.Background(), name, branch)
+	if err != nil {
+		return "", httpStatus(err), err
+	}
+	return path, http.StatusOK, nil
 }
 
 func TestWorktreeRename(t *testing.T) {
@@ -57,17 +54,13 @@ func TestWorktreeRename(t *testing.T) {
 	}
 	status := selectionGit(t, wt, "status", "--porcelain")
 	head := selectionGit(t, wt, "rev-parse", "HEAD")
-	w := requestWorktreeRename("repo-source", " tomhjp/new-name ")
-	if w.Code != http.StatusOK {
-		t.Fatalf("rename: %d: %s", w.Code, w.Body.String())
-	}
-	var response map[string]string
-	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
-		t.Fatal(err)
+	got, _, err := requestWorktreeRename("repo-source", " tomhjp/new-name ")
+	if err != nil {
+		t.Fatalf("rename: %v", err)
 	}
 	path := filepath.Join(worktreesRoot, "repo", "new-name")
-	if response["path"] != path || response["url"] != "/worktrees/repo-new-name/" {
-		t.Fatalf("wrong identity: %v", response)
+	if got != path || worktreeSlug(got) != "repo-new-name" {
+		t.Fatalf("wrong identity: %s", got)
 	}
 	if _, err := os.Stat(wt); !os.IsNotExist(err) {
 		t.Fatalf("old directory still exists: %v", err)
@@ -84,7 +77,7 @@ func TestWorktreeRename(t *testing.T) {
 	if _, ok := resolveRepoRef("/worktrees/repo-source/"); ok {
 		t.Fatal("old slug still resolves")
 	}
-	if ref, ok := resolveRepoRef(response["url"]); !ok || ref.abs != path {
+	if ref, ok := resolveRepoRef("/worktrees/repo-new-name/"); !ok || ref.abs != path {
 		t.Fatalf("new slug does not resolve: %v", ref)
 	}
 	if got := selectionGit(t, path, "branch", "--list", "tomhjp/source"); got != "" {
@@ -127,9 +120,9 @@ func TestWorktreeRenameRejectsAndRollsBack(t *testing.T) {
 				tc.setup(t, repo, wt)
 			}
 			before := currentBranch(wt)
-			w := requestWorktreeRename("repo-source", tc.branch)
-			if w.Code != tc.status {
-				t.Fatalf("status = %d, want %d: %s", w.Code, tc.status, w.Body.String())
+			_, status, err := requestWorktreeRename("repo-source", tc.branch)
+			if status != tc.status {
+				t.Fatalf("status = %d, want %d: %v", status, tc.status, err)
 			}
 			if got := currentBranch(wt); got != before {
 				t.Fatalf("branch changed after failure: %s, want %s", got, before)
@@ -141,9 +134,8 @@ func TestWorktreeRenameRejectsAndRollsBack(t *testing.T) {
 func TestWorktreeRenameSameDirectory(t *testing.T) {
 	_, wt := renameTestWorktree(t)
 	for _, branch := range []string{"tomhjp/source", "TOMHJP/source"} {
-		w := requestWorktreeRename("repo-source", branch)
-		if w.Code != http.StatusOK || currentBranch(wt) != branch {
-			t.Fatalf("same-directory rename: %d: %s", w.Code, w.Body.String())
+		if _, _, err := requestWorktreeRename("repo-source", branch); err != nil || currentBranch(wt) != branch {
+			t.Fatalf("same-directory rename: %v", err)
 		}
 	}
 }
@@ -154,9 +146,8 @@ func TestWorktreeRenameLiveSession(t *testing.T) {
 		t.Run(branch, func(t *testing.T) {
 			_, wt := renameTestWorktree(t)
 			if branch == "tomhjp/source.x" {
-				w := requestWorktreeRename("repo-source", "tomhjp/source-x")
-				if w.Code != http.StatusOK {
-					t.Fatalf("prepare: %d: %s", w.Code, w.Body.String())
+				if _, _, err := requestWorktreeRename("repo-source", "tomhjp/source-x"); err != nil {
+					t.Fatalf("prepare: %v", err)
 				}
 				wt = filepath.Join(filepath.Dir(wt), "source-x")
 			}
@@ -182,9 +173,8 @@ func TestWorktreeRenameLiveSession(t *testing.T) {
 				wdSessionsMu.Unlock()
 			})
 			recordRepoSession(oldSession, wt)
-			w := requestWorktreeRename(worktreeSlug(wt), branch)
-			if w.Code != http.StatusOK {
-				t.Fatalf("rename: %d: %s", w.Code, w.Body.String())
+			if _, _, err := requestWorktreeRename(worktreeSlug(wt), branch); err != nil {
+				t.Fatalf("rename: %v", err)
 			}
 			path := filepath.Join(filepath.Dir(wt), worktreeLeaf(branch))
 			for old, renamed := range map[string]string{
@@ -206,21 +196,9 @@ func TestWorktreeRenameLiveSession(t *testing.T) {
 	}
 }
 
-func TestWorktreeRenameHTTPValidation(t *testing.T) {
+func TestWorktreeRenameUnknown(t *testing.T) {
 	renameTestWorktree(t)
-	for _, tc := range []struct {
-		method string
-		body   string
-		status int
-	}{
-		{http.MethodGet, "", http.StatusMethodNotAllowed},
-		{http.MethodPost, "{", http.StatusBadRequest},
-		{http.MethodPost, `{"name":"missing","branch":"tomhjp/target"}`, http.StatusNotFound},
-	} {
-		w := httptest.NewRecorder()
-		handleWorktreeRename(w, httptest.NewRequest(tc.method, "/api/worktrees/rename", strings.NewReader(tc.body)))
-		if w.Code != tc.status {
-			t.Fatalf("status = %d, want %d", w.Code, tc.status)
-		}
+	if _, status, err := requestWorktreeRename("missing", "tomhjp/target"); status != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d: %v", status, http.StatusNotFound, err)
 	}
 }

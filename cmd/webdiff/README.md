@@ -22,6 +22,7 @@ the agent sessions in Rex, the history, and the agent review comments.
 | `webdiff.go` | `main`, the flags, repo lookup (`repoRef`), managed worktrees, and the canonical diff |
 | `claude.go`, `agent_sessions.go`, `session_label.go`, `pi_session.go`, `rex.go`, `terminal.go` | Agent sessions in Rex, and worktree create and remove |
 | `history.go`, `review.go`, `commit_message.go`, `worktree_rename.go`, `selection.go` | History, review comments, commits, worktree rename, and the selection of commits |
+| `action_error.go` | The errors of the worktree actions, with an HTTP status for the agent API and a Connect code for the sandbox service |
 | `pull.go` | The daily `git pull` of the repos |
 | `auth.go` | The Tailscale IPs of the node, for `-sandbox-api-port` |
 | `palette.go` | `webdiff palette`: the terminal palette for the web UI of `wdd` |

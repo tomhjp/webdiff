@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -12,47 +11,36 @@ import (
 	"sync"
 )
 
+// worktreeRenameMu serializes the worktree renames.
 var worktreeRenameMu sync.Mutex
 
-func handleWorktreeRename(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req struct {
-		Name   string `json:"name"`
-		Branch string `json:"branch"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "bad JSON: "+err.Error(), http.StatusBadRequest)
-		return
-	}
+// renameManagedWorktree gives the managed worktree with the slug name
+// the branch, and moves it to the directory of the branch (see
+// renameWorktree). It returns the new path. An error is an actionError.
+func renameManagedWorktree(ctx context.Context, name, branch string) (string, error) {
 	worktreeRenameMu.Lock()
 	defer worktreeRenameMu.Unlock()
-	ref, ok := resolveRepoRef("/worktrees/" + req.Name + "/")
+	ref, ok := resolveRepoRef("/worktrees/" + name + "/")
 	if !ok || ref.kind != "worktrees" {
-		http.Error(w, "unknown worktree", http.StatusNotFound)
-		return
+		return "", actionErrorf(http.StatusNotFound, "unknown worktree")
 	}
-	newBranch := strings.TrimSpace(req.Branch)
-	path, status, err := renameWorktree(r.Context(), ref, newBranch)
+	path, err := renameWorktree(ctx, ref, strings.TrimSpace(branch))
 	if err != nil {
-		http.Error(w, err.Error(), status)
-		return
+		return "", err
 	}
 	if statsManager != nil {
 		// The rename is complete. A discovery failure must not report it as failed.
-		_ = statsManager.RefreshDiscovery(r.Context())
+		_ = statsManager.RefreshDiscovery(ctx)
 	}
-	writeJSON(w, http.StatusOK, map[string]string{
-		"url":  "/worktrees/" + worktreeSlug(path) + "/",
-		"path": path,
-	})
+	return path, nil
 }
 
-func renameWorktree(ctx context.Context, ref repoRef, branch string) (string, int, error) {
-	fail := func(status int, message string) (string, int, error) {
-		return "", status, fmt.Errorf("%s", message)
+// renameWorktree gives the worktree ref the branch, and moves it to the
+// directory of the branch, with its agent sessions. If a step fails, it
+// undoes the steps before it. An error is an actionError.
+func renameWorktree(ctx context.Context, ref repoRef, branch string) (string, error) {
+	fail := func(status int, message string) (string, error) {
+		return "", actionErrorf(status, "%s", message)
 	}
 	if branch == "" || exec.Command("git", "check-ref-format", "refs/heads/"+branch).Run() != nil || strings.HasPrefix(branch, "-") || branch == "HEAD" {
 		return fail(http.StatusBadRequest, "invalid branch name")
@@ -166,5 +154,5 @@ func renameWorktree(ctx context.Context, ref repoRef, branch string) (string, in
 			_ = indexCache.Remove("worktrees-" + newName)
 		}
 	}
-	return newPath, http.StatusOK, nil
+	return newPath, nil
 }

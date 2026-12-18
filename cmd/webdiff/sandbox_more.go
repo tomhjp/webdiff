@@ -3,11 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -85,41 +82,6 @@ func (*sandboxAPI) SetHistoryLive(ctx context.Context, req *connect.Request[sand
 	return connect.NewResponse(&sandboxv1.SetHistoryLiveResponse{}), nil
 }
 
-// callHandler runs an HTTP handler of the agent API with a JSON body,
-// and returns its status and body. The worktree RPCs use it, so that the
-// RPCs and the agent API share the logic.
-func callHandler(ctx context.Context, h http.HandlerFunc, path string, body any) (int, []byte) {
-	b, _ := json.Marshal(body)
-	r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(b))
-	r.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	h(w, r)
-	return w.Code, w.Body.Bytes()
-}
-
-// handlerError makes the error of an HTTP handler into a Connect error.
-func handlerError(status int, body []byte) error {
-	msg := strings.TrimSpace(string(body))
-	var j struct {
-		Error string `json:"error"`
-	}
-	if json.Unmarshal(body, &j) == nil && j.Error != "" {
-		msg = j.Error
-	}
-	code := connect.CodeInternal
-	switch status {
-	case http.StatusBadRequest:
-		code = connect.CodeInvalidArgument
-	case http.StatusNotFound:
-		code = connect.CodeNotFound
-	case http.StatusConflict:
-		code = connect.CodeAlreadyExists
-	case http.StatusBadGateway:
-		code = connect.CodeUnavailable
-	}
-	return connect.NewError(code, errors.New(msg))
-}
-
 func kindName(ref *sandboxv1.CheckoutRef) string {
 	if ref.GetKind() == sandboxv1.CheckoutKind_CHECKOUT_KIND_WORKTREE {
 		return "worktrees"
@@ -132,28 +94,20 @@ func (*sandboxAPI) CreateWorktree(ctx context.Context, req *connect.Request[sand
 	if _, err := resolveProtoRef(m.GetFrom()); err != nil {
 		return nil, err
 	}
-	before := len(managedWorktreePaths())
-	status, body := callHandler(ctx, handleWorktreeCreate, "/api/worktrees/create", map[string]any{
-		"repo":     m.GetFrom().GetName(),
-		"kind":     kindName(m.GetFrom()),
-		"branch":   m.GetBranch(),
-		"fromMain": m.GetFromMain(),
-		"pr":       m.GetPr(),
+	_, path, created, err := createWorktree(ctx, worktreeCreate{
+		Repo:     m.GetFrom().GetName(),
+		Kind:     kindName(m.GetFrom()),
+		Branch:   m.GetBranch(),
+		FromMain: m.GetFromMain(),
+		PR:       int(m.GetPr()),
 	})
-	if status != http.StatusOK {
-		return nil, handlerError(status, body)
-	}
-	var out struct {
-		URL  string `json:"url"`
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, err
+	if err != nil {
+		return nil, connectError(err)
 	}
 	return connect.NewResponse(&sandboxv1.CreateWorktreeResponse{
-		Ref:     protoRef("worktrees", worktreeSlug(out.Path)),
-		Path:    out.Path,
-		Created: len(managedWorktreePaths()) > before,
+		Ref:     protoRef("worktrees", worktreeSlug(path)),
+		Path:    path,
+		Created: created,
 	}), nil
 }
 
@@ -162,11 +116,12 @@ func (*sandboxAPI) RemoveWorktree(ctx context.Context, req *connect.Request[sand
 	if ref.GetKind() != sandboxv1.CheckoutKind_CHECKOUT_KIND_WORKTREE {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("only a worktree can be removed"))
 	}
-	status, body := callHandler(ctx, handleWorktreeRemove, "/api/worktrees/remove", map[string]any{
-		"name": ref.GetName(),
-	})
-	if status != http.StatusNoContent && status != http.StatusOK {
-		return nil, handlerError(status, body)
+	r, ok := resolveRepoRef("/worktrees/" + ref.GetName() + "/")
+	if !ok || r.kind != "worktrees" {
+		return nil, connect.NewError(connect.CodeNotFound, errors.New("unknown worktree"))
+	}
+	if err := removeWorktree(ctx, r); err != nil {
+		return nil, connectError(err)
 	}
 	return connect.NewResponse(&sandboxv1.RemoveWorktreeResponse{}), nil
 }
@@ -180,22 +135,13 @@ func (*sandboxAPI) RenameWorktree(ctx context.Context, req *connect.Request[sand
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("only a worktree can be renamed"))
 	}
 	old := currentBranch(ref.abs)
-	status, body := callHandler(ctx, handleWorktreeRename, "/api/worktrees/rename", map[string]any{
-		"name":   ref.name,
-		"branch": req.Msg.GetBranch(),
-	})
-	if status != http.StatusOK {
-		return nil, handlerError(status, body)
-	}
-	var out struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, err
+	path, err := renameManagedWorktree(ctx, ref.name, req.Msg.GetBranch())
+	if err != nil {
+		return nil, connectError(err)
 	}
 	return connect.NewResponse(&sandboxv1.RenameWorktreeResponse{
-		Ref:       protoRef("worktrees", worktreeSlug(out.Path)),
-		Path:      out.Path,
+		Ref:       protoRef("worktrees", worktreeSlug(path)),
+		Path:      path,
 		OldBranch: old,
 	}), nil
 }
