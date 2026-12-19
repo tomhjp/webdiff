@@ -418,7 +418,7 @@ What the scrollback design permits:
 
 Plan for each control:
 
-- **Tap the gutter to comment.** Each gutter number is an OSC 8 link
+- **Tap the gutter to comment.** (Does not work: see Q8.) Each gutter number is an OSC 8 link
   (`robo:c/<id>`). `robo diff` watches `rex events` for `url_clicked` in
   its block, and runs `rex do robo_comment …`, which asks for the text with
   `rex.ui.input` in the palette (it works from `rex do`). The comment shows
@@ -523,7 +523,10 @@ Facts about Rex Lua that the design uses:
 - Q8. On iOS, does a tap on an OSC 8 link with a custom scheme send
   `terminal.url_clicked` to the server? Does the app also try to open it,
   or ask? Does "Links that open apps: never" stop the question and keep the
-  event?
+  event? Answer (2026-12-19, `docs/robo/dev/linkprobe.sh`): a tap does
+  nothing; a long tap asks to open or copy the link. No
+  `terminal.url_clicked` came to the server. So links cannot tell robo
+  which row you tapped.
 - Q9. Does a `rex.ui.input` from `rex do` (no client) show on the phone?
 - Q10. Do custom keys on the iOS key bar go through the keymap, so that a
   key in the `robodiff` mode can run `client.scroll.top`? Is the key bar
@@ -651,3 +654,7 @@ To remove it from the sandbox: delete the last three lines of
   heading, and the navigator marks the file at the top of the pane (from
   the full-screen view; the scrollback view cannot know it). Rex drops
   bigger text (DECDHL, OSC 66).
+- 2026-12-19: Tried a switch for the wrap of long lines (removed). Q8
+  answered with a probe (`docs/robo/dev/linkprobe.sh`): a tap on a link
+  does nothing on iOS, and a long tap asks to open or copy the link. No
+  `terminal.url_clicked` came to the server.
