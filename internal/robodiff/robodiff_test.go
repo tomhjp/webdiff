@@ -2,6 +2,7 @@ package robodiff
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 	"testing"
@@ -147,6 +148,38 @@ func TestRenderWidthAndSafety(t *testing.T) {
 			all := escRE.ReplaceAllString(strings.Join(rows, "\n"), "")
 			if w >= 46 && (!strings.Contains(all, "<U+001B>]52") || !strings.Contains(all, "<U+202E>")) {
 				t.Errorf("w=%d %s: hidden characters not marked", w, layout)
+			}
+		}
+	}
+}
+
+// TestRenderFileNames checks that the title row of each file heading
+// and each hunk heading show the name of the file.
+func TestRenderFileNames(t *testing.T) {
+	files := parseFiles(splitLines(sampleDiff), nil)
+	d := &Diff{Files: files}
+	for _, layout := range []Layout{LayoutDesktop, LayoutMobile} {
+		rows, idx := Render(d, Meta{}, 46, layout, RenderOptions{})
+		for i, f := range idx.Files {
+			name := path.Base(files[i].Path)
+			if f.TitleRow <= f.Row {
+				t.Errorf("%s: %s title row %d, heading row %d", layout, name, f.TitleRow, f.Row)
+			}
+			if got := escRE.ReplaceAllString(rows[f.TitleRow], ""); !strings.Contains(got, name) {
+				t.Errorf("%s: title row %q has no %q", layout, got, name)
+			}
+			for j, h := range files[i].Hunks {
+				row := f.TitleRow
+				for !strings.HasPrefix(escRE.ReplaceAllString(rows[row], ""), "@@") {
+					row++
+				}
+				if j > 0 {
+					row = f.Hunks[j-1]
+				}
+				got := strings.TrimRight(escRE.ReplaceAllString(rows[row], ""), " ")
+				if !strings.HasSuffix(got, name) {
+					t.Errorf("%s: hunk %s of %s: %q", layout, h.Range, name, got)
+				}
 			}
 		}
 	}

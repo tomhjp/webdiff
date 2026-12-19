@@ -72,9 +72,19 @@ type Request struct {
 	Focus string `json:"focus,omitempty"`
 }
 
+// PaneState is what a file pane tells the navigator (PaneStatePath):
+// its mode, and the file at the top of its view, if it knows it. The
+// full-screen view knows it. The scrollback view knows only the file
+// that it scrolled to: the app scrolls it, and does not tell.
+type PaneState struct {
+	Mode string `json:"mode"` // "read" or "comment"
+	File string `json:"file,omitempty"`
+}
+
 const (
-	watchEvery   = 2 * time.Second
-	resizeSettle = 120 * time.Millisecond
+	paneStateEvery = 300 * time.Millisecond
+	watchEvery     = 2 * time.Second
+	resizeSettle   = 120 * time.Millisecond
 )
 
 // viewer is the state of an interactive viewer.
@@ -103,8 +113,9 @@ type viewer struct {
 
 	cellW, cellH int // the pixels of a cell, from the terminal size
 
-	rex *rexClient // nil outside Rex
-	app *appRef    // the app of Config.Client, or nil
+	rex   *rexClient // nil outside Rex
+	app   *appRef    // the app of Config.Client, or nil
+	state PaneState  // the last state that the view wrote
 	// scrollGen counts the scrolls that the view asked the app for, so
 	// that an old scroll stops when a new one starts.
 	scrollGen atomic.Int64
@@ -222,6 +233,7 @@ func (v *viewer) run(ctx context.Context) error {
 	defer func() {
 		term.Restore(inFd, old)
 		os.Remove(IndexPath(os.Getenv("REX_BLOCK")))
+		os.Remove(PaneStatePath(os.Getenv("REX_BLOCK")))
 	}()
 	v.in = stdinBytes()
 	if rc, ok := newRexClient(); ok {
@@ -505,6 +517,10 @@ func (v *viewer) draw() {
 // Config.Focus, or the top of the rows if there is no focus (Remote
 // Control).
 func (v *viewer) scrollToFocus() {
+	v.writeState(PaneState{
+		Mode: "read",
+		File: v.cfg.Focus,
+	})
 	if v.app == nil {
 		return
 	}
@@ -539,6 +555,24 @@ func (v *viewer) scrollToFocus() {
 		}
 		v.cfg.Log.Printf("scroll to row %d: %v", row, err)
 	}()
+}
+
+// writeState writes the state of the pane for the navigator, if it
+// changed.
+func (v *viewer) writeState(st PaneState) {
+	if st == v.state {
+		return
+	}
+	v.state = st
+	p := PaneStatePath(os.Getenv("REX_BLOCK"))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	b, _ := json.Marshal(st)
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		os.Rename(tmp, p)
+	}
 }
 
 // title sets the title of the terminal, which Rex shows on the tab.
@@ -579,6 +613,12 @@ var unsafeName = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 // file pane in block.
 func RequestPath(block string) string {
 	return filepath.Join(filepath.Dir(IndexPath(block)), "req-"+filepath.Base(IndexPath(block)))
+}
+
+// PaneStatePath returns the file of the state of the pane in block
+// (PaneState).
+func PaneStatePath(block string) string {
+	return filepath.Join(filepath.Dir(IndexPath(block)), "state-"+filepath.Base(IndexPath(block)))
 }
 
 // IndexPath returns the file of the index of the viewer in block.

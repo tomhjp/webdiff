@@ -33,6 +33,10 @@ var (
 	barStyle = Style{
 		BG: indexed(236),
 	}
+	// headingStyle is the background of the tall file headings.
+	headingStyle = Style{
+		BG: rgb(40, 52, 78),
+	}
 	addBG = rgb(0, 40, 0)
 	delBG = rgb(63, 0, 1)
 )
@@ -101,7 +105,10 @@ type IndexFile struct {
 	Added   int    `json:"added"`
 	Removed int    `json:"removed"`
 	Row     int    `json:"row"`
-	Hunks   []int  `json:"hunks"`
+	// TitleRow is the row of the heading with the name of the file. The
+	// heading starts at Row, and can have more than one row.
+	TitleRow int   `json:"title_row"`
+	Hunks    []int `json:"hunks"`
 }
 
 // Render lays out d for a terminal width. Each row is at most width
@@ -156,7 +163,7 @@ func Render(d *Diff, meta Meta, width int, layout Layout, opt RenderOptions) ([]
 			Kind: 'h',
 			File: fi,
 		}
-		p.fileHeading(f, folded)
+		ifile.TitleRow = p.fileHeading(f, folded)
 		p.cur = RowMeta{}
 		if folded {
 			idx.Files = append(idx.Files, ifile)
@@ -166,7 +173,7 @@ func Render(d *Diff, meta Meta, width int, layout Layout, opt RenderOptions) ([]
 			if j > 0 {
 				ifile.Hunks = append(ifile.Hunks, len(p.rows))
 			}
-			p.hunkHeading(h, j > 0)
+			p.hunkHeading(f, h, j > 0)
 			for _, l := range h.Lines {
 				p.line(f, l)
 			}
@@ -388,10 +395,15 @@ func pad(n int, st Style) []cell {
 // bar lays out left and right in one row with the bar background. The
 // left part shortens first, at its start if leftCut is true.
 func (p *page) bar(mark bool, left, right []cell, leftCut bool) {
+	p.barIn(barStyle, mark, left, right, leftCut)
+}
+
+// barIn is bar with the background of st.
+func (p *page) barIn(st Style, mark bool, left, right []cell, leftCut bool) {
 	onBar := func(cs []cell) []cell {
 		out := make([]cell, len(cs))
 		for i, c := range cs {
-			c.style.BG = barStyle.BG
+			c.style.BG = st.BG
 			out[i] = c
 		}
 		return out
@@ -407,7 +419,7 @@ func (p *page) bar(mark bool, left, right []cell, leftCut bool) {
 	} else {
 		left = truncate(left, room)
 	}
-	row := append(left, pad(p.width-cellsWidth(left)-cellsWidth(right), barStyle)...)
+	row := append(left, pad(p.width-cellsWidth(left)-cellsWidth(right), st)...)
 	row = append(row, right...)
 	p.emit(mark, row, nil)
 }
@@ -492,17 +504,36 @@ func (p *page) summary(d *Diff, meta Meta) {
 	p.cur = RowMeta{}
 }
 
-func (p *page) fileHeading(f *File, folded bool) {
-	left := text(" "+string(f.Status)+" ", statusStyle(f.Status))
-	left = append(left, pathCells(f)...)
+// fileHeading adds the heading of a file, and returns the row with its
+// name. A folded file has a heading of one row. Else the heading is
+// taller, so that it is easy to see: a half-row edge, the name of the
+// file, its directory (and its old name), and a half-row edge.
+func (p *page) fileHeading(f *File, folded bool) int {
 	right := statCells(f.Added, f.Removed, f.Binary)
 	if n := p.fileComments(f); n > 0 {
 		right = append(text(fmt.Sprintf("● %d  ", n), commentStyle), right...)
 	}
-	p.bar(true, left, right, true)
+	status := text(" "+string(f.Status)+" ", statusStyle(f.Status))
 	if folded {
-		return
+		title := len(p.rows)
+		p.bar(true, append(status, pathCells(f)...), right, true)
+		return title
 	}
+	edge := Style{
+		FG: headingStyle.BG,
+	}
+	p.emit(true, text(strings.Repeat("▄", p.width), edge), nil)
+	title := len(p.rows)
+	dir, name := path.Split(f.Path)
+	p.barIn(headingStyle, false, append(status, text(name, Style{Bold: true, FG: indexed(15)})...), right, false)
+	sub := Style{FG: indexed(250)}
+	if dir != "" {
+		p.barIn(headingStyle, false, append(text("   ", sub), text(strings.TrimSuffix(dir, "/"), sub)...), nil, true)
+	}
+	if f.OldPath != "" {
+		p.barIn(headingStyle, false, append(text("   ← ", sub), text(f.OldPath, sub)...), nil, true)
+	}
+	p.emit(false, text(strings.Repeat("▀", p.width), edge), nil)
 	for _, m := range f.Meta {
 		p.emit(false, truncate(text("  "+m, Style{Faint: true}), p.width), nil)
 	}
@@ -541,6 +572,7 @@ func (p *page) fileHeading(f *File, folded bool) {
 		}
 		p.emit(false, text(msg, Style{Faint: true}), nil)
 	}
+	return title
 }
 
 var commentStyle = Style{
@@ -557,17 +589,30 @@ func (p *page) fileComments(f *File) int {
 	return n
 }
 
-func (p *page) hunkHeading(h *Hunk, mark bool) {
+// hunkHeading adds the heading of a hunk, with the name of the file at
+// the right, so that a screen in a long file shows which file it is.
+func (p *page) hunkHeading(f *File, h *Hunk, mark bool) {
 	frag := Style{FG: indexed(6), Faint: true}
 	rng := "@@ " + h.Range + " @@"
 	if p.layout == LayoutMobile {
 		rng = fmt.Sprintf("@@ %d", h.NewStart)
 	}
-	cs := text(rng, frag)
+	left := text(rng, frag)
 	if h.Context != "" {
-		cs = append(cs, text(" "+h.Context, Style{Faint: true})...)
+		left = append(left, text(" "+h.Context, Style{Faint: true})...)
 	}
-	p.emit(mark, truncate(cs, p.width), nil)
+	right := text(path.Base(f.Path)+" ", Style{FG: indexed(4)})
+	// The name keeps at least the room of the range, and the context
+	// shortens first.
+	right = truncateLeft(right, max(p.width-cellsWidth(text(rng, frag))-2, 6))
+	room := p.width - cellsWidth(right) - 1
+	if room < 4 {
+		p.emit(mark, truncate(left, p.width), nil)
+		return
+	}
+	left = truncate(left, room)
+	row := append(left, pad(p.width-cellsWidth(left)-cellsWidth(right), Style{})...)
+	p.emit(mark, append(row, right...), nil)
 }
 
 // The styles of the gutter that robo makes, as delta's defaults.

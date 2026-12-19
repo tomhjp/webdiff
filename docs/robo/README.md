@@ -203,8 +203,16 @@ For a base and a target (commits or trees):
    - **mobile**: a compact gutter with one number (the new line, or the
      old line for a deletion) and a `+`/`-` mark. Code wraps with the
      gutter kept.
-   - Our own file headings (a bar with the path and `+a −d`) and hunk
-     headings, so that the marks and the index are exact.
+   - Our own file headings and hunk headings, so that the marks and the
+     index are exact. A file heading is a tall band, so that it is easy
+     to see: a half-row edge (`▄`), the status, the name and `+a −d`,
+     the directory (and `← old name` for a rename), and a half-row edge
+     (`▀`). A folded file has a heading of one row. Each hunk heading
+     shows the name of the file at the right, so that a screen in a long
+     file shows which file it is. Rex cannot show bigger text: it drops
+     double-height lines (`ESC # 3`, `ESC # 4`), double-width lines, and
+     the kitty text-size sequence (OSC 66, with its text), tested
+     2026-12-19.
 
 The private index is `internal/gitindex`, the same as webdiff: a copy of
 the index, `add -A`, `write-tree`, with the objects in a private object
@@ -238,7 +246,14 @@ view, so that Rex scrolls it.
   stays at the end. The navigator reuses the pane: it writes a `Request`
   (`RequestPath`) and types `o` into it. If only the file changed, the pane
   does not compute the diff again: it only scrolls. The pane writes its
-  mode in its index (`Mode`), and the navigator reads it every 2 seconds.
+  state (`PaneState`, `PaneStatePath`): its mode, and the file at the top
+  of its view. The navigator reads it every 300 ms, marks that file in
+  the files view, and scrolls the list to it. The full-screen view knows
+  the file at the top. The scrollback view knows only the file that it
+  scrolled to: the app scrolls it and does not tell (see
+  [Sticky headings](#sticky-headings-in-the-scrollback-view)). When the
+  full-screen view switches to the scrollback view, the scrollback view
+  starts at the file that the full-screen view showed.
   `robo diff -file <path> [-old-file]` still shows one file only.
 - **Read / ✎ Comment**: a row in the navigator, when a file pane is open.
   It types `R` or `C` into the pane, which asks for the scrollback view
@@ -305,6 +320,26 @@ it, knowing the risks (docs/security.md, Known limits).
 - Remote Control is for the whole app, for each action. Ask Superlogical
   for a list of allowed actions, or a question before each one.
 
+## Sticky headings in the scrollback view
+
+Wanted (2026-12-19): the heading of the current file always on the screen,
+as in the web diff page, and the navigator follows the file you scroll to.
+Both need the row at the top of the app's view, and Rex does not give it:
+each app scrolls its own copy of the scrollback, and no API, event, Lua
+function, or iOS action tells the program the scroll position. Floating
+layers (iOS shows each layer on its own page) and mouse reporting (it
+takes the scroll gestures) do not help. What can work:
+
+1. A Rex feature: a sticky prompt mark. The app pins the row of the last
+   OSC 133 mark above the top of the view while you scroll in the output
+   after it, as VS Code's terminal does ("sticky scroll"). robo puts a
+   mark on each file heading. The best one: smooth, no round trip.
+2. A Rex feature: an event or an action result with the top row of the
+   view. robo can then put the file in the title (the pane header), or in
+   a bar pane, and tell the navigator. It lags by a round trip.
+3. Without Rex: the name of the file on each hunk heading (done), or a
+   label of the file each screen height.
+
 ## The full-screen view (`robo diff -tui`, for the Mac)
 
 The scrollback view cannot keep a row on the screen, act on a tap, or keep
@@ -320,8 +355,8 @@ to feel how much row-by-row scrolling over the network costs.
   two views), **Collapse** / **Expand** (all files), **↻ changed** when the
   checkout changed, and the place in %. A tap on the rest of the row goes
   to the top.
-- **Sticky file heading**: the first row of the body is the heading of the
-  file at the top. A tap on it folds the file. A tap on a folded heading
+- **Sticky file heading**: the first row of the body is the title row of
+  the heading of the file at the top. A tap on it folds the file. A tap on a folded heading
   opens it. A tap on a file in the summary goes to it.
 - **Tap a line** (or its comment): a comment box at the bottom of the
   screen, with the line, **Save**, and **✕**. Return saves. The comment
@@ -612,3 +647,7 @@ To remove it from the sandbox: delete the last three lines of
 - 2026-12-19: Fixed the slow start in a new checkout: `internal/gitindex`
   seeds the private index from the real index, not from `read-tree HEAD`
   (corp: 7 s to 50 ms for the first snapshot, and after each commit).
+- 2026-12-19: Tall file headings, the name of the file on each hunk
+  heading, and the navigator marks the file at the top of the pane (from
+  the full-screen view; the scrollback view cannot know it). Rex drops
+  bigger text (DECDHL, OSC 66).

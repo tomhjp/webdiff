@@ -85,6 +85,10 @@ func (v *viewer) runTUI(ctx context.Context) (string, error) {
 	defer func() {
 		fmt.Fprint(t.out, "\x1b[?7h")
 		t.close()
+		// The scrollback view starts at the file that this view showed.
+		if f := tv.currentFile(); f >= 0 {
+			v.cfg.Focus = v.diff.Files[f].Path
+		}
 	}()
 	v.title()
 	v.index.Mode = "comment"
@@ -858,6 +862,30 @@ func (tv *tuiView) frame() {
 	b.WriteString("\x1b[?2026l")
 	fmt.Fprint(t.out, b.String())
 	tv.drawnValid, tv.drawnOffset, tv.drawnGen, tv.drawnBodyH, tv.dirty = true, tv.offset, tv.gen, bodyH, false
+
+	// Tell the navigator which file is at the top.
+	st := PaneState{
+		Mode: "comment",
+	}
+	if f := tv.currentFile(); f >= 0 {
+		st.File = tv.v.diff.Files[f].Path
+	}
+	tv.v.writeState(st)
+}
+
+// currentFile returns the file at the top of the body, or -1: the last
+// file whose heading starts at or above the top row.
+func (tv *tuiView) currentFile() int {
+	if tv.view != viewDiff || tv.v.diff == nil {
+		return -1
+	}
+	f := -1
+	for i, file := range tv.idx.Files {
+		if file.Row <= tv.offset+1 && i < len(tv.v.diff.Files) {
+			f = i
+		}
+	}
+	return f
 }
 
 // stickyFile returns the file whose heading is above the top of the
@@ -865,7 +893,7 @@ func (tv *tuiView) frame() {
 func (tv *tuiView) stickyFile() int {
 	f := -1
 	for i, file := range tv.idx.Files {
-		if file.Row < tv.offset {
+		if file.TitleRow < tv.offset {
 			f = i
 		}
 	}
@@ -886,7 +914,7 @@ func (tv *tuiView) lastRowOf(f int) int {
 // topRow is the first row of the body: the sticky heading, or the row.
 func (tv *tuiView) topRow() string {
 	if f := tv.stickyFile(); f >= 0 {
-		return tv.rowAt(tv.idx.Files[f].Row)
+		return tv.rowAt(tv.idx.Files[f].TitleRow)
 	}
 	return tv.rowAt(tv.offset)
 }

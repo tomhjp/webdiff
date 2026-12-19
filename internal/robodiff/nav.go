@@ -73,9 +73,12 @@ type navView struct {
 	pane     string // the block, or ""
 	paneMode string // "read" or "comment"
 	paneFile string
-	// modeSet is when the navigator last set the mode of the pane. A
-	// check of the mode that started before it is old.
-	modeSet time.Time
+	// paneSet is when the navigator last set the mode or the file of the
+	// pane. A state of the pane (PaneState) that is older is old.
+	paneSet time.Time
+	// stateSeen is the time of the last state of the pane that the
+	// navigator read.
+	stateSeen time.Time
 
 	app *appRef // the app of NavConfig.Client, or nil
 }
@@ -121,11 +124,13 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 
 	tick := time.NewTicker(watchEvery)
 	defer tick.Stop()
+	// The state of the pane changes when you scroll in it, so read it
+	// often. It is a small file.
+	stateTick := time.NewTicker(paneStateEvery)
+	defer stateTick.Stop()
 	type checkResult struct {
 		fp       string
-		paneMode string
 		paneGone bool
-		started  time.Time
 	}
 	checked := make(chan checkResult, 1)
 	checking := false
@@ -161,28 +166,22 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 			checking = true
 			pane := nv.pane
 			go func() {
-				r := checkResult{
-					started: time.Now(),
-				}
+				var r checkResult
 				r.fp, _ = nv.repo.Fingerprint(ctx, ScopeBranch, nv.cfg.Base)
 				if pane != "" && nv.rc != nil {
 					r.paneGone = !nv.rc.blockExists(ctx, pane)
-					if b, err := os.ReadFile(IndexPath(pane)); err == nil {
-						var idx Index
-						if json.Unmarshal(b, &idx) == nil {
-							r.paneMode = idx.Mode
-						}
-					}
 				}
 				checked <- r
 			}()
 			continue
+		case <-stateTick.C:
+			if !nv.readPaneState() {
+				continue
+			}
 		case r := <-checked:
 			checking = false
 			if r.paneGone {
 				nv.pane, nv.paneFile = "", ""
-			} else if r.paneMode != "" && r.started.After(nv.modeSet) {
-				nv.paneMode = r.paneMode
 			}
 			if r.fp != "" && r.fp != nv.fingerprint {
 				nv.load(ctx)
@@ -578,7 +577,7 @@ func (nv *navView) open(ctx context.Context, f *File) {
 			nv.msg = err.Error()
 			return
 		}
-		nv.paneFile = f.Path
+		nv.paneFile, nv.paneSet = f.Path, time.Now()
 		nv.showPane(ctx, nv.pane)
 		return
 	}
@@ -611,8 +610,64 @@ func (nv *navView) open(ctx context.Context, f *File) {
 		nv.msg = err.Error()
 		return
 	}
-	nv.pane, nv.paneFile, nv.paneMode, nv.modeSet = id, f.Path, "read", time.Now()
+	nv.pane, nv.paneFile, nv.paneMode, nv.paneSet = id, f.Path, "read", time.Now()
 	nv.showPane(ctx, id)
+}
+
+// readPaneState reads the state of the file pane (PaneState): its mode,
+// and the file at the top of its view. It returns true if the state
+// changed what the navigator shows.
+func (nv *navView) readPaneState() bool {
+	if nv.pane == "" {
+		return false
+	}
+	p := PaneStatePath(nv.pane)
+	fi, err := os.Stat(p)
+	if err != nil || !fi.ModTime().After(nv.stateSeen) {
+		return false
+	}
+	nv.stateSeen = fi.ModTime()
+	if fi.ModTime().Before(nv.paneSet) {
+		return false // older than what the navigator asked for
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return false
+	}
+	var st PaneState
+	if json.Unmarshal(b, &st) != nil {
+		return false
+	}
+	changed := false
+	if st.Mode != "" && st.Mode != nv.paneMode {
+		nv.paneMode, changed = st.Mode, true
+	}
+	if st.File != "" && st.File != nv.paneFile {
+		nv.paneFile, changed = st.File, true
+		nv.showListFile(st.File)
+	}
+	return changed
+}
+
+// showListFile scrolls the files view so that the row of the file p is
+// on the screen.
+func (nv *navView) showListFile(p string) {
+	if nv.view != navFiles || nv.t == nil {
+		return
+	}
+	fixed, _ := nv.fixedRows()
+	h := nv.t.h - len(fixed)
+	for i, r := range nv.fileRows() {
+		if r.file == nil || r.file.Path != p {
+			continue
+		}
+		if i < nv.offset {
+			nv.offset = i
+		} else if i >= nv.offset+h {
+			nv.offset = i - h + 1
+		}
+		return
+	}
 }
 
 // showPane shows a pane (the navigator if block is ""): with Remote
@@ -656,7 +711,7 @@ func (nv *navView) setMode(ctx context.Context, mode string) {
 		nv.msg = err.Error()
 		return
 	}
-	nv.paneMode, nv.modeSet = mode, time.Now()
+	nv.paneMode, nv.paneSet = mode, time.Now()
 	nv.showPane(ctx, nv.pane)
 }
 
