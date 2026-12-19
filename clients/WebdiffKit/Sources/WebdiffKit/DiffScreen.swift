@@ -69,11 +69,6 @@ public struct DiffScreen: View {
                     }
                 }
                 Menu {
-                    if let s = view?.session {
-                        NavigationLink(value: AppRoute.checkoutSession(ref, s.n)) {
-                            Label(s.running ? "open \(s.label)" : "start \(s.label)", systemImage: "terminal")
-                        }
-                    }
                     NavigationLink(value: AppRoute.file(ref, "")) {
                         Label("files", systemImage: "folder")
                     }

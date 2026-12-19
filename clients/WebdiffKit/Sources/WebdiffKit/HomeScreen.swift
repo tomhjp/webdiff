@@ -170,30 +170,38 @@ struct SummaryText: View {
     }
 }
 
-/// SessionRows lists sessions. A live row opens the session, and a
-/// stopped row its archive.
+/// SessionRows lists sessions. A stopped row opens its archive. A live
+/// row only shows the state: Rex shows the terminal.
 struct SessionRows: View {
     let rows: [HubSessionRow]
 
     var body: some View {
         ForEach(Array(rows.enumerated()), id: \.offset) { _, s in
-            NavigationLink(value: s.stopped ? AppRoute.history(s.historyID) : AppRoute.pane(s.paneID)) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(s.stopped ? Color.gray : (s.spinning ? Color.orange : Color.green))
-                        .frame(width: 7, height: 7)
-                    Text(s.description_p)
-                        .lineLimit(1)
-                        .foregroundStyle(s.stopped ? .secondary : .primary)
-                    Spacer()
-                    if s.hasLastUsed {
-                        Text(s.lastUsed.date, style: .relative)
-                            .foregroundStyle(.secondary)
-                    }
+            if s.stopped {
+                NavigationLink(value: AppRoute.history(s.historyID)) {
+                    row(s)
                 }
-                .font(.caption)
+            } else {
+                row(s)
             }
         }
+    }
+
+    private func row(_ s: HubSessionRow) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(s.stopped ? Color.gray : (s.spinning ? Color.orange : Color.green))
+                .frame(width: 7, height: 7)
+            Text(s.description_p)
+                .lineLimit(1)
+                .foregroundStyle(s.stopped ? .secondary : .primary)
+            Spacer()
+            if s.hasLastUsed {
+                Text(s.lastUsed.date, style: .relative)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
     }
 }
 

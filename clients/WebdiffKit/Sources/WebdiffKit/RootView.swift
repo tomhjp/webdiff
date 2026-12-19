@@ -68,8 +68,6 @@ public struct RootView: View {
         switch route {
         case .diff(let ref):
             DiffScreen(ref: ref)
-        case .pane, .checkoutSession:
-            SessionScreen(route: route)
         case .historyList(let ref):
             HistoryListScreen(ref: ref)
         case .history(let id):

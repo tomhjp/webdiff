@@ -62,7 +62,7 @@ public struct HistoryScreen: View {
     let id: String
     @State private var entry: HubGetHistoryResponse?
     @State private var error: String?
-    @State private var resumed: AppRoute?
+    @State private var resumed: String?
     var styled = StyledText()
 
     public init(id: String) {
@@ -74,6 +74,9 @@ public struct HistoryScreen: View {
             if let e = entry {
                 ScrollView([.vertical, .horizontal]) {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if let resumed {
+                            Notice(text: resumed)
+                        }
                         if e.resume == .newSession && !e.textPath.isEmpty {
                             Notice(text: "A resume starts a new agent. Give it the old scrollback: \(e.textPath)")
                         }
@@ -111,9 +114,6 @@ public struct HistoryScreen: View {
                 }
             }
         }
-        .navigationDestination(item: $resumed) { route in
-            SessionScreen(route: route)
-        }
         .task {
             await load()
         }
@@ -138,8 +138,9 @@ public struct HistoryScreen: View {
             req.resumeHistoryID = e.entry.id
         }
         switch await model.hub.startSession(request: req).result {
-        case .success(let resp):
-            resumed = .pane(resp.paneID)
+        case .success:
+            // The session runs in Rex: open it there.
+            resumed = "Resumed. Open the session in Rex."
         case .failure(let err):
             error = err.message ?? "\(err.code)"
         }

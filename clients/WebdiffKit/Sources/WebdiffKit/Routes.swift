@@ -5,10 +5,6 @@ import WebdiffProto
 public enum AppRoute: Hashable, Sendable {
     /// The diff view of a checkout.
     case diff(HubCheckoutRef)
-    /// A live pane.
-    case pane(String)
-    /// Session n of a checkout, which can be not running.
-    case checkoutSession(HubCheckoutRef, Int32)
     /// The list of the archived sessions, of one checkout or of all.
     case historyList(HubCheckoutRef?)
     /// One archived session.
