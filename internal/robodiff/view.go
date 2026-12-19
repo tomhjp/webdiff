@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -49,9 +50,13 @@ type Config struct {
 	// File limits the diff to one file. OldFile is its old name, for a
 	// rename.
 	File, OldFile string
+	// Focus is the file that the view shows first. The full-screen view
+	// starts at its heading. The scrollback view asks the app to scroll
+	// to it (Remote Control).
+	Focus string
 	// Client is the Rex app that opened the view. With Remote Control
 	// on in the app, the scrollback view asks it to scroll to the top
-	// after each render.
+	// (or to Focus) after each render.
 	Client string
 }
 
@@ -61,8 +66,10 @@ type Request struct {
 	Scope   Scope  `json:"scope"`
 	Base    string `json:"base,omitempty"`
 	Commit  string `json:"commit,omitempty"`
-	File    string `json:"file"`
+	File    string `json:"file,omitempty"`
 	OldFile string `json:"old_file,omitempty"`
+	// Focus is the file to show first, in the whole diff.
+	Focus string `json:"focus,omitempty"`
 }
 
 const (
@@ -98,6 +105,9 @@ type viewer struct {
 
 	rex *rexClient // nil outside Rex
 	app *appRef    // the app of Config.Client, or nil
+	// scrollGen counts the scrolls that the view asked the app for, so
+	// that an old scroll stops when a new one starts.
+	scrollGen atomic.Int64
 }
 
 // scopeArg is the argument of Resolve for the scope.
@@ -119,19 +129,39 @@ func (v *viewer) paths() []string {
 	return []string{v.cfg.File}
 }
 
-// loadRequest applies the request of the navigator, if there is one.
-func (v *viewer) loadRequest() bool {
+// loadRequest applies the request of the navigator, if there is one. ok
+// is false if there is no request. same is true if the request is for
+// the diff that the view has, and only the focus changed.
+func (v *viewer) loadRequest() (ok, same bool) {
 	b, err := os.ReadFile(RequestPath(os.Getenv("REX_BLOCK")))
 	if err != nil {
-		return false
+		return false, false
 	}
 	var r Request
-	if json.Unmarshal(b, &r) != nil || r.File == "" {
-		return false
+	if json.Unmarshal(b, &r) != nil || (r.File == "" && r.Focus == "") {
+		return false, false
 	}
+	same = r.Scope == v.scope && r.Base == v.cfg.Base && r.Commit == v.cfg.Commit &&
+		r.File == v.cfg.File && r.OldFile == v.cfg.OldFile &&
+		v.diff != nil && v.renderErr == nil && !v.stale
 	v.scope = r.Scope
 	v.cfg.Base, v.cfg.Commit, v.cfg.File, v.cfg.OldFile = r.Base, r.Commit, r.File, r.OldFile
-	return true
+	v.cfg.Focus = r.Focus
+	return true, same
+}
+
+// focusFile returns the index in the diff of the file of Config.Focus,
+// or -1.
+func (v *viewer) focusFile() int {
+	if v.cfg.Focus == "" || v.diff == nil {
+		return -1
+	}
+	for i, f := range v.diff.Files {
+		if f.Path == v.cfg.Focus {
+			return i
+		}
+	}
+	return -1
 }
 
 // commentMap returns the comments by line.
@@ -257,7 +287,7 @@ func (v *viewer) compute(ctx context.Context) error {
 	d, err := Compute(ctx, v.repo, rg, Options{
 		NoFilter: v.cfg.NoFilter,
 		Paths:    v.paths(),
-		Images:   v.cfg.File != "",
+		Images:   v.cfg.File != "" || v.cfg.Focus != "",
 	})
 	if err != nil {
 		return err
@@ -369,7 +399,13 @@ func (v *viewer) key(ctx context.Context, b []byte) string {
 			// full-screen view (comment), and R for this view (read).
 			return "tui"
 		case 'o':
-			if v.loadRequest() {
+			ok, same := v.loadRequest()
+			switch {
+			case !ok:
+			case same:
+				// The same diff: only scroll to the file.
+				v.scrollToFocus()
+			default:
 				v.comments = v.store.load()
 				v.recompute(ctx)
 				v.draw()
@@ -461,15 +497,22 @@ func (v *viewer) draw() {
 	io.WriteString(v.out, b.String())
 	v.title()
 	v.writeIndex()
-	v.scrollTop()
+	v.scrollToFocus()
 	v.cfg.Log.Printf("draw: %d rows, width %d, %d bytes, %v", len(rows), w, b.Len(), time.Since(start))
 }
 
-// scrollTop asks the app to show the top of the rows (Remote Control).
-func (v *viewer) scrollTop() {
+// scrollToFocus asks the app to show the heading of the file of
+// Config.Focus, or the top of the rows if there is no focus (Remote
+// Control).
+func (v *viewer) scrollToFocus() {
 	if v.app == nil {
 		return
 	}
+	row := 0
+	if f := v.focusFile(); f >= 0 && f < len(v.index.Files) {
+		row = v.index.Files[f].Row
+	}
+	gen := v.scrollGen.Add(1)
 	rc, app := v.rex, v.app
 	go func() {
 		// The app does it only for a pane that it shows ("isn't
@@ -480,12 +523,21 @@ func (v *viewer) scrollTop() {
 		var err error
 		for range 12 {
 			time.Sleep(300 * time.Millisecond)
-			if err = rc.perform(ctx, app, "client.scroll.top", nil, rc.block); err == nil {
-				v.cfg.Log.Printf("scroll to top: done")
-				return
+			if v.scrollGen.Load() != gen {
+				return // a newer scroll replaces this one
 			}
+			if err = rc.perform(ctx, app, "client.scroll.top", nil, rc.block); err != nil {
+				continue
+			}
+			if row > 0 {
+				err = rc.perform(ctx, app, "client.scroll.lines", map[string]any{
+					"count": row,
+				}, rc.block)
+			}
+			v.cfg.Log.Printf("scroll to row %d: %v", row, err)
+			return
 		}
-		v.cfg.Log.Printf("scroll to top: %v", err)
+		v.cfg.Log.Printf("scroll to row %d: %v", row, err)
 	}()
 }
 

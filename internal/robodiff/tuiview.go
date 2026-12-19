@@ -90,6 +90,7 @@ func (v *viewer) runTUI(ctx context.Context) (string, error) {
 	v.index.Mode = "comment"
 	v.writeIndex()
 	tv.layout()
+	tv.focus()
 	tv.frame()
 
 	tick := time.NewTicker(watchEvery)
@@ -225,6 +226,17 @@ func (tv *tuiView) relayout(y int) {
 	tv.clamp()
 }
 
+// focus puts the heading of the file of Config.Focus at the top of the
+// body, or the top of the diff if there is no focus.
+func (tv *tuiView) focus() {
+	tv.offset = 0
+	if f := tv.v.focusFile(); f >= 0 && f < len(tv.idx.Files) {
+		tv.offset = tv.idx.Files[f].Row
+	}
+	tv.clamp()
+	tv.dirty = true
+}
+
 // bodyH is the number of rows of the diff (or the list) on the screen.
 func (tv *tuiView) bodyH() int {
 	return max(1, tv.t.h-1-tv.composerH())
@@ -348,14 +360,19 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		// view (read), and C for this view (comment).
 		return "scroll", true
 	case "o":
-		if v.loadRequest() {
+		ok, same := v.loadRequest()
+		if !ok {
+			break
+		}
+		tv.compose = nil
+		if !same {
 			v.comments = v.store.load()
 			v.recompute(ctx)
 			v.title()
-			tv.offset = 0
-			tv.compose = nil
 			tv.layout()
 		}
+		tv.setView(viewDiff)
+		tv.focus()
 	case "esc":
 		if tv.view == viewComments {
 			tv.setView(viewDiff)

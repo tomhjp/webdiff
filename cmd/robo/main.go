@@ -76,6 +76,7 @@ func diffCmd(ctx context.Context, args []string) error {
 	commit := fs.String("commit", "", "the commit of -scope commit (default HEAD)")
 	file := fs.String("file", "", "show only this file")
 	oldFile := fs.String("old-file", "", "the old name of -file, for a rename")
+	focus := fs.String("focus", "", "show the whole diff, from the heading of this file")
 	client := fs.String("client", "", "the Rex app that opened the view: with Remote Control, robo scrolls it to the top")
 	wheel := fs.Int("wheel", 1, "rows for one wheel step, with -tui")
 	fs.Parse(args)
@@ -114,6 +115,7 @@ func diffCmd(ctx context.Context, args []string) error {
 		Commit:   *commit,
 		File:     *file,
 		OldFile:  *oldFile,
+		Focus:    *focus,
 		Client:   *client,
 		Wheel:    *wheel,
 	})

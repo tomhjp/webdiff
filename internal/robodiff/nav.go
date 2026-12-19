@@ -558,12 +558,13 @@ func (nv *navView) open(ctx context.Context, f *File) {
 		nv.msg = "Not in Rex: no pane for the file."
 		return
 	}
+	// The pane shows the whole diff of the change, from the heading of
+	// the file.
 	req := Request{
-		Scope:   nv.sel.scope,
-		Base:    nv.cfg.Base,
-		Commit:  nv.sel.commit,
-		File:    f.Path,
-		OldFile: f.OldPath,
+		Scope:  nv.sel.scope,
+		Base:   nv.cfg.Base,
+		Commit: nv.sel.commit,
+		Focus:  f.Path,
 	}
 	if nv.pane != "" && nv.rc.blockExists(ctx, nv.pane) {
 		b, _ := json.Marshal(req)
@@ -586,10 +587,7 @@ func (nv *navView) open(ctx context.Context, f *File) {
 		nv.msg = err.Error()
 		return
 	}
-	argv := []string{exe, "diff", "-scope", string(req.Scope), "-file", req.File}
-	if req.OldFile != "" {
-		argv = append(argv, "-old-file", req.OldFile)
-	}
+	argv := []string{exe, "diff", "-scope", string(req.Scope), "-focus", req.Focus}
 	if req.Commit != "" {
 		argv = append(argv, "-commit", req.Commit)
 	}

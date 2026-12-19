@@ -230,11 +230,16 @@ view, so that Rex scrolls it.
   for each file with its status and lines. A tap on a file shows its diff
   in the **file pane**: a split below the navigator on a narrow screen
   (the navigator keeps 35%), else at the right (40%).
-- **File pane** (`robo diff -file <path> [-old-file] -scope … [-commit]`,
-  label `robo-file`): one file, with no summary. The navigator reuses it:
-  it writes a `Request` (`RequestPath`) and types `o` into it. The pane
-  writes its mode in its index (`Mode`), and the navigator reads it every
-  2 seconds.
+- **File pane** (`robo diff -focus <path> -scope … [-commit]`, label
+  `robo-file`): the whole diff of the change, which starts at the heading
+  of the file. The full-screen view puts the heading at the top. The
+  scrollback view asks the app to scroll to it (`client.scroll.top`, then
+  `client.scroll.lines`), which needs Remote Control; without it the view
+  stays at the end. The navigator reuses the pane: it writes a `Request`
+  (`RequestPath`) and types `o` into it. If only the file changed, the pane
+  does not compute the diff again: it only scrolls. The pane writes its
+  mode in its index (`Mode`), and the navigator reads it every 2 seconds.
+  `robo diff -file <path> [-old-file]` still shows one file only.
 - **Read / ✎ Comment**: a row in the navigator, when a file pane is open.
   It types `R` or `C` into the pane, which asks for the scrollback view
   (read) or the full-screen view (comment: tap a line to comment). They ask
@@ -248,9 +253,10 @@ view, so that Rex scrolls it.
   file pane shows its old and new image (size, format, bytes), drawn with
   half blocks: text in the scrollback, so Rex scrolls it, at two pixels a
   cell. Sharp images would need kitty graphics (not tried on iOS).
-- A new file pane shows the end of the file: a program cannot move the
-  view of the scrollback (Q4), except with Remote Control on in the app
-  (see [Remote Control](#remote-control-an-experiment-since-2026-12-19)).
+- Without Remote Control, a new file pane shows the end of the diff: a
+  program cannot move the view of the scrollback (Q4), except with Remote
+  Control on in the app (see
+  [Remote Control](#remote-control-an-experiment-since-2026-12-19)).
 - Taps in a full-screen pane open the iOS keyboard. Settings › Keyboard ›
   Open Keyboard Manually stops that; the keyboard button then opens it.
 - **Heading row**: **Changes**, **Files** (all changes), **Send n ▸** when
@@ -285,7 +291,8 @@ it, knowing the risks (docs/security.md, Known limits).
   available here right now"), so the file pane tries it for some seconds
   after each render.
 - The scrollback view does `client.scroll.top` on its own block after each
-  render (`-client`), so a file opens at its start.
+  render (`-client`), and then `client.scroll.lines` to the heading of the
+  `-focus` file, so a file opens at its start.
 - Tested 2026-12-19 from the sandbox: `pane.focus_next` moved the app's
   focus; `client.scroll.top` and `client.scroll.bottom` on a block
   answered "performed". A tap on a file in the navigator showed the file
@@ -600,6 +607,8 @@ To remove it from the sandbox: delete the last three lines of
   so robo finds the app again by its label, platform, and node.
 - 2026-12-19: Fixed: show a pane with `pane.focus_next` from the block
   before it, not by the focus of the session; retry the scroll to the top.
+- 2026-12-19: The file pane shows the whole diff of the change, from the
+  file that you tapped (`-focus`). A tap on another file only scrolls.
 - 2026-12-19: Fixed the slow start in a new checkout: `internal/gitindex`
   seeds the private index from the real index, not from `read-tree HEAD`
   (corp: 7 s to 50 ms for the first snapshot, and after each commit).
