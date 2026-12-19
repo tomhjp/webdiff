@@ -33,4 +33,5 @@ workstation in milestone 2. `deploy/install.sh` sets up both
 | `third_party/` | A patched copy of terminal-to-html |
 | `deploy/` | Install and redeploy `webdiff` and `wdd` on the sandbox |
 | `skills/` | The agent skill for review comments |
+| `agent-footer/` | The footer of pi and the status line of Claude Code: git stats, cost, context, model ([README](agent-footer/README.md)) |
 | `docs/` | The docs ([index](docs/README.md)) |
