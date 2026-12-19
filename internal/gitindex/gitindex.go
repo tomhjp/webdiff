@@ -112,18 +112,56 @@ func (c *Cache) Acquire(ctx context.Context, checkout, key string) (env []string
 		return cmd.Run()
 	}
 	if rebuild {
-		if err := run("read-tree", "HEAD"); err != nil {
-			return fail(fmt.Errorf("seed private index: %w", err))
+		if !seedFromReal(ctx, checkout, indexFile, env) {
+			os.Remove(indexFile)
+			if err := run("read-tree", "HEAD"); err != nil {
+				return fail(fmt.Errorf("seed private index: %w", err))
+			}
 		}
 		if err := os.WriteFile(headFile, []byte(head), 0600); err != nil {
 			return fail(fmt.Errorf("record private index HEAD: %w", err))
 		}
 		e.head = head
 	}
-	if err := run("add", "-A"); err != nil {
+	if err := run("-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "add", "-A"); err != nil {
 		return fail(fmt.Errorf("update private index: %w", err))
 	}
 	return env, release, nil
+}
+
+// seedFromReal copies the real index of checkout to indexFile. The real
+// index has the stat data of the files, so the next "add -A" reads only
+// the files that changed. An index from "read-tree HEAD" has no stat
+// data, and "add -A" must then read each file again (seconds in a large
+// checkout). The copy is not used if it has entries that "add -A" does
+// not update (assume-unchanged or skip-worktree). It returns false if
+// the caller must seed the index with read-tree.
+func seedFromReal(ctx context.Context, checkout, indexFile string, env []string) bool {
+	out, err := exec.CommandContext(ctx, "git", "-C", checkout, "rev-parse", "--path-format=absolute", "--git-path", "index").Output()
+	if err != nil {
+		return false
+	}
+	real, err := os.ReadFile(strings.TrimSpace(string(out)))
+	if err != nil {
+		return false
+	}
+	if err := os.WriteFile(indexFile, real, 0600); err != nil {
+		return false
+	}
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "ls-files", "-v")
+	cmd.Dir = checkout
+	cmd.Env = env
+	list, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	for line := range strings.SplitSeq(string(list), "\n") {
+		// A lowercase tag is assume-unchanged, and S is skip-worktree.
+		if line != "" && (line[0] >= 'a' && line[0] <= 'z' || line[0] == 'S') {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Cache) Remove(key string) error {

@@ -208,7 +208,11 @@ For a base and a target (commits or trees):
 
 The private index is `internal/gitindex`, the same as webdiff: a copy of
 the index, `add -A`, `write-tree`, with the objects in a private object
-directory.
+directory. The first copy (and the copy after HEAD changes) is a copy of
+the real index, which has the stat data, so `add -A` reads only the
+files that changed. Before 2026-12-19 it was `read-tree HEAD`, which has
+no stat data: `add -A` then read each file again, which took 7 s in corp
+when a pane opened in a new checkout, or after each commit.
 
 ## The navigator (`robo nav`, for iOS)
 
@@ -596,3 +600,6 @@ To remove it from the sandbox: delete the last three lines of
   so robo finds the app again by its label, platform, and node.
 - 2026-12-19: Fixed: show a pane with `pane.focus_next` from the block
   before it, not by the focus of the session; retry the scroll to the top.
+- 2026-12-19: Fixed the slow start in a new checkout: `internal/gitindex`
+  seeds the private index from the real index, not from `read-tree HEAD`
+  (corp: 7 s to 50 ms for the first snapshot, and after each commit).
