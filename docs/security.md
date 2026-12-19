@@ -224,6 +224,23 @@ that the sandbox controls (S10), and that the sandbox cannot connect to (S2).
 
 ## Known limits
 
+- **Rex Remote Control on the iPhone (an experiment, since 2026-12-19).**
+  With Remote Control on in Rex for iOS, each process on each Rex server that
+  the app connects to can make the app do any of its actions. That breaks
+  Rule 1 for the phone: the sandbox can open URLs on the phone, paste the
+  clipboard of the phone into a sandbox pane (iOS asks first unless Rex may
+  paste from other apps), type into panes of other servers that the app
+  connects to, and close sessions. Rex has no setting that limits the
+  actions or asks before each one. robo uses it only to show a pane and to
+  scroll (docs/robo/README.md). While it is on, the iPhone app must connect
+  to no Rex server other than the sandbox, and "Paste from Other Apps" must
+  be "Ask". Never turn it on in the Mac app. A test with harmless values
+  (2026-12-19) did each of these with no question: keys into a pane, a
+  read and write of text that Rex itself copied, a web URL, an app link,
+  and a pane close. A paste of text that another app copied (a password
+  from 1Password) made iOS ask; tap "Don't Allow" when the question comes
+  without a paste of your own (`~/investigations/2026-12-18-rex-remote-trust`).
+
 - **`aix ssh` shows the sandbox in your terminal.** An interactive shell is
   sandbox output, as with any ssh session.
 - **Pushed code runs on GitHub.** A push to a repo can start workflows with the

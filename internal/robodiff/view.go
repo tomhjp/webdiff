@@ -1,0 +1,567 @@
+package robodiff
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"os"
+	"os/signal"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
+)
+
+// Config is the config of the viewer.
+type Config struct {
+	Dir      string
+	Scope    Scope
+	Base     string
+	Layout   string // "auto", "desktop", or "mobile"
+	NoFilter bool
+	// Print renders one time to stdout, and exits. It is the mode when
+	// stdout is not a terminal.
+	Print bool
+	Width int // for Print; 0 means $COLUMNS or 100
+	Log   *log.Logger
+
+	// Agent is the Rex block of the agent that the comments go to.
+	Agent string
+	// TopPad is the number of blank rows at the top, under a floating
+	// button bar.
+	TopPad int
+	// TUI uses the full-screen view (tuiview.go) and not the
+	// scrollback.
+	TUI bool
+	// Wheel is the number of rows for one wheel step in the full-screen
+	// view.
+	Wheel int
+	// Commit is the commit of the commit scope (default HEAD).
+	Commit string
+	// File limits the diff to one file. OldFile is its old name, for a
+	// rename.
+	File, OldFile string
+	// Client is the Rex app that opened the view. With Remote Control
+	// on in the app, the scrollback view asks it to scroll to the top
+	// after each render.
+	Client string
+}
+
+// Request is what the navigator asks a file pane to show
+// (RequestPath). The pane reads it when it gets the key 'o'.
+type Request struct {
+	Scope   Scope  `json:"scope"`
+	Base    string `json:"base,omitempty"`
+	Commit  string `json:"commit,omitempty"`
+	File    string `json:"file"`
+	OldFile string `json:"old_file,omitempty"`
+}
+
+const (
+	watchEvery   = 2 * time.Second
+	resizeSettle = 120 * time.Millisecond
+)
+
+// viewer is the state of an interactive viewer.
+type viewer struct {
+	cfg    Config
+	repo   *Repo
+	out    io.Writer
+	fd     int
+	scope  Scope
+	layout string
+
+	diff        *Diff
+	meta        Meta
+	fingerprint string
+	renderErr   error
+	generation  int
+	stale       bool
+	index       Index
+	collapsed   bool
+
+	store        *commentStore
+	comments     []Comment
+	commentStamp string
+
+	in <-chan []byte // stdin, for both modes
+
+	cellW, cellH int // the pixels of a cell, from the terminal size
+
+	rex *rexClient // nil outside Rex
+	app *appRef    // the app of Config.Client, or nil
+}
+
+// scopeArg is the argument of Resolve for the scope.
+func (v *viewer) scopeArg() string {
+	if v.scope == ScopeCommit {
+		return v.cfg.Commit
+	}
+	return v.cfg.Base
+}
+
+// paths is the path filter of the diff.
+func (v *viewer) paths() []string {
+	if v.cfg.File == "" {
+		return nil
+	}
+	if v.cfg.OldFile != "" && v.cfg.OldFile != v.cfg.File {
+		return []string{v.cfg.OldFile, v.cfg.File}
+	}
+	return []string{v.cfg.File}
+}
+
+// loadRequest applies the request of the navigator, if there is one.
+func (v *viewer) loadRequest() bool {
+	b, err := os.ReadFile(RequestPath(os.Getenv("REX_BLOCK")))
+	if err != nil {
+		return false
+	}
+	var r Request
+	if json.Unmarshal(b, &r) != nil || r.File == "" {
+		return false
+	}
+	v.scope = r.Scope
+	v.cfg.Base, v.cfg.Commit, v.cfg.File, v.cfg.OldFile = r.Base, r.Commit, r.File, r.OldFile
+	return true
+}
+
+// commentMap returns the comments by line.
+func (v *viewer) commentMap() map[string][]Comment {
+	m := map[string][]Comment{}
+	for _, c := range v.comments {
+		m[c.Key()] = append(m[c.Key()], c)
+	}
+	return m
+}
+
+func (v *viewer) renderOptions() RenderOptions {
+	return RenderOptions{
+		Collapsed: v.collapsed,
+		Comments:  v.commentMap(),
+		TopPad:    v.cfg.TopPad,
+		NoSummary: v.cfg.File != "",
+		Kitty:     true,
+		CellW:     v.cellW,
+		CellH:     v.cellH,
+	}
+}
+
+// View runs the viewer until the user quits or ctx ends.
+func View(ctx context.Context, cfg Config) error {
+	if cfg.Log == nil {
+		cfg.Log = log.New(io.Discard, "", 0)
+	}
+	repo, err := OpenRepo(ctx, cfg.Dir)
+	if err != nil {
+		return err
+	}
+	v := &viewer{
+		cfg:    cfg,
+		repo:   repo,
+		out:    os.Stdout,
+		fd:     int(os.Stdout.Fd()),
+		scope:  cfg.Scope,
+		layout: cfg.Layout,
+		store:  newCommentStore(repo),
+	}
+	v.comments = v.store.load()
+	v.commentStamp = v.store.stamp()
+	if cfg.Print || !term.IsTerminal(v.fd) || !term.IsTerminal(int(os.Stdin.Fd())) {
+		return v.printOnce(ctx)
+	}
+	return v.run(ctx)
+}
+
+// run switches between the scrollback view and the full-screen view
+// (the key t, or the Read button), until the user quits.
+func (v *viewer) run(ctx context.Context) error {
+	inFd := int(os.Stdin.Fd())
+	old, err := term.MakeRaw(inFd)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		term.Restore(inFd, old)
+		os.Remove(IndexPath(os.Getenv("REX_BLOCK")))
+	}()
+	v.in = stdinBytes()
+	if rc, ok := newRexClient(); ok {
+		v.rex = rc
+		if v.cfg.Client != "" {
+			v.app = rc.newAppRef(ctx, v.cfg.Client)
+		}
+	}
+	v.recompute(ctx)
+	tui := v.cfg.TUI
+	for {
+		var next string
+		var err error
+		if tui {
+			next, err = v.runTUI(ctx)
+		} else {
+			next, err = v.interactive(ctx)
+		}
+		if err != nil || next == "" {
+			return err
+		}
+		tui = next == "tui"
+	}
+}
+
+func (v *viewer) printOnce(ctx context.Context) error {
+	if err := v.compute(ctx); err != nil {
+		return err
+	}
+	w := v.cfg.Width
+	if w == 0 {
+		fmt.Sscan(os.Getenv("COLUMNS"), &w)
+	}
+	if w == 0 {
+		w = 100
+	}
+	rows, _ := Render(v.diff, v.meta, w, v.layoutFor(w), v.renderOptions())
+	_, err := io.WriteString(v.out, strings.Join(rows, "\n")+"\n")
+	return err
+}
+
+func (v *viewer) layoutFor(width int) Layout {
+	switch v.layout {
+	case string(LayoutDesktop):
+		return LayoutDesktop
+	case string(LayoutMobile):
+		return LayoutMobile
+	}
+	if width < MobileBelow {
+		return LayoutMobile
+	}
+	return LayoutDesktop
+}
+
+// compute makes the diff of the current scope.
+func (v *viewer) compute(ctx context.Context) error {
+	start := time.Now()
+	rg, err := v.repo.Resolve(ctx, v.scope, v.scopeArg())
+	if err != nil {
+		return err
+	}
+	defer rg.Close()
+	d, err := Compute(ctx, v.repo, rg, Options{
+		NoFilter: v.cfg.NoFilter,
+		Paths:    v.paths(),
+		Images:   v.cfg.File != "",
+	})
+	if err != nil {
+		return err
+	}
+	v.diff = d
+	v.meta = Meta{
+		Repo:  v.repo.Name,
+		Scope: v.scope,
+		Label: rg.Label,
+	}
+	v.fingerprint = rg.Base + " " + rg.Target
+	if v.scope == ScopeCommit {
+		v.fingerprint = rg.Target
+	}
+	v.stale = false
+	v.cfg.Log.Printf("compute %s: %d files, +%d -%d, %d plain, filter %q, %v", v.scope, len(d.Files), d.Added, d.Removed, d.Plain, d.Filter, time.Since(start))
+	return nil
+}
+
+// interactive is the scrollback view. It returns "tui" to switch to the
+// full-screen view, or "" to quit.
+func (v *viewer) interactive(ctx context.Context) (string, error) {
+	// Hide the cursor, and turn off autowrap so that a row that is too
+	// wide (a width that we measured wrong) cannot take two rows.
+	io.WriteString(v.out, "\x1b[?25l\x1b[?7l")
+	defer io.WriteString(v.out, "\x1b[0m\x1b[?7h\x1b[?25h")
+
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, syscall.SIGWINCH)
+	defer signal.Stop(winch)
+
+	v.draw()
+
+	tick := time.NewTicker(watchEvery)
+	defer tick.Stop()
+	commentTick := time.NewTicker(time.Second)
+	defer commentTick.Stop()
+	var settle <-chan time.Time
+	checking := false
+	checked := make(chan string, 1)
+	for {
+		select {
+		case <-ctx.Done():
+			return "", nil
+		case b, ok := <-v.in:
+			if !ok {
+				return "", nil
+			}
+			switch v.key(ctx, b) {
+			case "quit":
+				io.WriteString(v.out, "\r\n")
+				return "", nil
+			case "tui":
+				return "tui", nil
+			}
+		case <-commentTick.C:
+			// A new comment does not render again, so that the view
+			// keeps its place. The count shows in the title.
+			if st := v.store.stamp(); st != v.commentStamp {
+				v.commentStamp = st
+				v.comments = v.store.load()
+				v.index.Comments = len(v.comments)
+				v.title()
+				v.writeIndex()
+			}
+		case <-winch:
+			settle = time.After(resizeSettle)
+		case <-settle:
+			settle = nil
+			v.draw()
+		case <-tick.C:
+			if checking || v.stale {
+				continue
+			}
+			checking = true
+			scope := v.scope
+			go func() {
+				fp, err := v.repo.Fingerprint(ctx, scope, v.scopeArg())
+				if err != nil {
+					fp = ""
+				}
+				checked <- string(scope) + "\x00" + fp
+			}()
+		case res := <-checked:
+			checking = false
+			scope, fp, _ := strings.Cut(res, "\x00")
+			if Scope(scope) == v.scope && fp != "" && fp != v.fingerprint && !v.stale {
+				v.stale = true
+				v.title()
+				v.index.Stale = true
+				v.writeIndex()
+			}
+		}
+	}
+}
+
+// key handles the keys that the Rex mode does not take. It returns
+// "quit", "tui" (switch to the full-screen view), or "".
+func (v *viewer) key(ctx context.Context, b []byte) string {
+	if len(b) == 0 || b[0] == 0x1b {
+		return "" // escape sequences: arrows and such
+	}
+	for _, c := range b {
+		switch c {
+		case 'q', 0x03:
+			return "quit"
+		case 't', 'C':
+			// t switches; C (from the navigator) asks for the
+			// full-screen view (comment), and R for this view (read).
+			return "tui"
+		case 'o':
+			if v.loadRequest() {
+				v.comments = v.store.load()
+				v.recompute(ctx)
+				v.draw()
+			}
+		case 'r':
+			v.comments = v.store.load()
+			v.recompute(ctx)
+			v.draw()
+		case 'u', 'b', 'c':
+			s, _ := ParseScope(string(c))
+			v.scope = s
+			v.recompute(ctx)
+			v.draw()
+		case 'z':
+			v.collapsed = !v.collapsed
+			v.comments = v.store.load()
+			v.draw()
+		case 'l':
+			switch v.layout {
+			case "auto", "":
+				v.layout = string(LayoutDesktop)
+			case string(LayoutDesktop):
+				v.layout = string(LayoutMobile)
+			default:
+				v.layout = "auto"
+			}
+			v.draw()
+		}
+	}
+	return ""
+}
+
+func (v *viewer) recompute(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	v.renderErr = v.compute(ctx)
+	if v.renderErr != nil {
+		v.cfg.Log.Printf("compute: %v", v.renderErr)
+	}
+}
+
+// draw clears the screen and the scrollback, and prints all rows.
+func (v *viewer) draw() {
+	w, _, err := term.GetSize(v.fd)
+	if err != nil || w <= 0 {
+		w = 80
+	}
+	if ws, err := unix.IoctlGetWinsize(v.fd, unix.TIOCGWINSZ); err == nil && ws.Col > 0 && ws.Row > 0 && ws.Xpixel > 0 {
+		v.cellW, v.cellH = int(ws.Xpixel)/int(ws.Col), int(ws.Ypixel)/int(ws.Row)
+	}
+	start := time.Now()
+	var rows []string
+	var idx Index
+	if v.renderErr != nil || v.diff == nil {
+		msg := "no diff"
+		if v.renderErr != nil {
+			msg = v.renderErr.Error()
+		}
+		p := &page{
+			width: w,
+		}
+		for i, row := range wrapCells(text(" robo diff: "+msg, Style{FG: indexed(1)}), w, w-1) {
+			if i > 0 {
+				row = append(text(" ", Style{}), row...)
+			}
+			p.emit(i == 0, row, nil)
+		}
+		p.footer()
+		rows = p.rows
+		idx = Index{
+			Width: w,
+			Rows:  len(rows),
+		}
+	} else {
+		rows, idx = Render(v.diff, v.meta, w, v.layoutFor(w), v.renderOptions())
+	}
+	v.generation++
+	idx.Generation = v.generation
+	idx.Stale = v.stale
+	idx.Mode = "read"
+	v.index = idx
+
+	var b strings.Builder
+	// Delete the images of the last render, then clear the screen and
+	// the scrollback.
+	b.WriteString(kittyDeleteAll)
+	b.WriteString("\x1b[0m\x1b[H\x1b[2J\x1b[3J")
+	b.WriteString(strings.Join(rows, "\r\n"))
+	io.WriteString(v.out, b.String())
+	v.title()
+	v.writeIndex()
+	v.scrollTop()
+	v.cfg.Log.Printf("draw: %d rows, width %d, %d bytes, %v", len(rows), w, b.Len(), time.Since(start))
+}
+
+// scrollTop asks the app to show the top of the rows (Remote Control).
+func (v *viewer) scrollTop() {
+	if v.app == nil {
+		return
+	}
+	rc, app := v.rex, v.app
+	go func() {
+		// The app does it only for a pane that it shows ("isn't
+		// available here right now"), and the navigator can show this
+		// pane a moment after the render. So try for a few seconds.
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		var err error
+		for range 12 {
+			time.Sleep(300 * time.Millisecond)
+			if err = rc.perform(ctx, app, "client.scroll.top", nil, rc.block); err == nil {
+				v.cfg.Log.Printf("scroll to top: done")
+				return
+			}
+		}
+		v.cfg.Log.Printf("scroll to top: %v", err)
+	}()
+}
+
+// title sets the title of the terminal, which Rex shows on the tab.
+func (v *viewer) title() {
+	t := "diff " + v.repo.Name + " " + string(v.scope)
+	if v.cfg.File != "" {
+		t = "diff " + path.Base(v.cfg.File)
+	}
+	if n := len(v.comments); n == 1 {
+		t += " · 1 comment"
+	} else if n > 1 {
+		t += fmt.Sprintf(" · %d comments", n)
+	}
+	if v.stale {
+		t += " (changed: r)"
+	}
+	fmt.Fprintf(v.out, "\x1b]2;%s\x07", visibleText(t))
+}
+
+func (v *viewer) writeIndex() {
+	p := IndexPath(os.Getenv("REX_BLOCK"))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		v.cfg.Log.Printf("index: %v", err)
+		return
+	}
+	b, _ := json.Marshal(v.index)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		v.cfg.Log.Printf("index: %v", err)
+		return
+	}
+	os.Rename(tmp, p)
+}
+
+var unsafeName = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
+
+// RequestPath returns the file of the request of the navigator to the
+// file pane in block.
+func RequestPath(block string) string {
+	return filepath.Join(filepath.Dir(IndexPath(block)), "req-"+filepath.Base(IndexPath(block)))
+}
+
+// IndexPath returns the file of the index of the viewer in block.
+func IndexPath(block string) string {
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if dir != "" {
+		dir = filepath.Join(dir, "robo")
+	} else {
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("robo-%d", os.Getuid()))
+	}
+	name := unsafeName.ReplaceAllString(block, "_")
+	if name == "" {
+		name = fmt.Sprintf("pid%d", os.Getpid())
+	}
+	return filepath.Join(dir, "diff-"+name+".json")
+}
+
+// ReadIndex reads the index of the viewer in block. It waits until the
+// generation is more than after, or until the timeout.
+func ReadIndex(block string, after int, timeout time.Duration) ([]byte, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		b, err := os.ReadFile(IndexPath(block))
+		if err == nil {
+			var idx Index
+			if json.Unmarshal(b, &idx) == nil && idx.Generation > after {
+				return b, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("timeout: no new render")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}

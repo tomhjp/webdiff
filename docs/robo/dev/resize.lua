@@ -1,0 +1,5 @@
+local b, c, r = rex.args.b, tonumber(rex.args.c), tonumber(rex.args.r)
+local o, err = rex.call("session.own_block", { session_id = rex.session_id, block_ids = { b } })
+print(rex.json.encode(o or err))
+local res, err2 = rex.block.call("com.superlogical.terminal", "resize", { block_id = b, columns = c, rows = r })
+print(rex.json.encode(res or err2))

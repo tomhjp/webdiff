@@ -8,11 +8,15 @@ require (
 	github.com/bradfitz/gxbm v0.0.0-20261120024742-ca00958c0eb4
 	github.com/buildkite/terminal-to-html/v3 v3.17.3
 	github.com/fsnotify/fsnotify v1.10.1
+	github.com/mattn/go-runewidth v0.0.31
 	github.com/yuin/goldmark v1.8.5
+	golang.org/x/image v0.27.0
+	golang.org/x/term v0.41.0
 	google.golang.org/protobuf v1.36.11
 )
 
 require (
+	github.com/clipperhouse/uax29/v2 v2.2.0 // indirect
 	github.com/dlclark/regexp2 v1.12.0 // indirect
 	github.com/google/go-github/v74 v74.0.0 // indirect
 	github.com/google/go-querystring v1.1.0 // indirect
@@ -45,7 +49,7 @@ require (
 	golang.org/x/exp v0.0.0-20260218203240-3dfff04db8fa // indirect
 	golang.org/x/net v0.52.0 // indirect
 	golang.org/x/sync v0.20.0
-	golang.org/x/sys v0.42.0 // indirect
+	golang.org/x/sys v0.42.0
 	golang.zx2c4.com/wireguard/windows v0.5.3 // indirect
 	tailscale.com v1.96.5
 )

@@ -1,0 +1,205 @@
+package robodiff
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/mattn/go-runewidth"
+)
+
+func TestParseStyled(t *testing.T) {
+	in := "\x1b[34m 12 \x1b[0m│\x1b[48;2;0;40;0m+\x1b[38;5;28mfoo\x1b]52;c;eA==\x07\x1b[0m\x1b[48;2;0;40;0m\x1b[0K\x1b[0m"
+	sl := parseStyled(in)
+	if got, want := sl.Text(), " 12 │+foo"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	if !sl.HasFill || sl.Fill != rgb(0, 40, 0) {
+		t.Errorf("fill = %v %v, want rgb(0,40,0)", sl.HasFill, sl.Fill)
+	}
+	if st := sl.Runs[len(sl.Runs)-1].Style; st.FG != indexed(28) || st.BG != rgb(0, 40, 0) {
+		t.Errorf("last run style = %+v", st)
+	}
+	if strings.ContainsRune(sl.Text(), 0x1b) {
+		t.Error("escape left in text")
+	}
+}
+
+func TestSplitStyled(t *testing.T) {
+	tests := []struct {
+		name, colored string
+		prefix        byte
+		text          string
+		wantGutter    string
+		wantCode      string
+		ok            bool
+	}{
+		{"delta gutter", "\x1b[34m  1 ⋮  2 │\x1b[0m+\tfoo │ bar", '+', "\tfoo │ bar", "  1 ⋮  2 │", "\tfoo │ bar", true},
+		{"delta tabs", "  1 ⋮  2 │ " + "    x", ' ', "\tx", "  1 ⋮  2 │", "    x", true},
+		{"git only", "\x1b[31m-gone\x1b[m", '-', "gone", "", "gone", true},
+		{"empty context", " \x1b[m", ' ', "", "", "", true},
+		{"mismatch", "+something else", '+', "foo", "", "", false},
+		{"hidden in text", "+a\x1b[31mb", '+', "a\x1b[31mb", "", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g, c, ok := splitStyled(parseStyled(tt.colored), tt.prefix, tt.text)
+			if ok != tt.ok {
+				t.Fatalf("ok = %v, want %v", ok, tt.ok)
+			}
+			if !ok {
+				return
+			}
+			if got := (StyledLine{Runs: g}).Text(); got != tt.wantGutter {
+				t.Errorf("gutter = %q, want %q", got, tt.wantGutter)
+			}
+			if got := (StyledLine{Runs: c}).Text(); got != tt.wantCode {
+				t.Errorf("code = %q, want %q", got, tt.wantCode)
+			}
+			if c == nil {
+				t.Error("code is nil")
+			}
+		})
+	}
+}
+
+func TestGitHeaderPaths(t *testing.T) {
+	for in, want := range map[string][2]string{
+		"a/x.go b/x.go":             {"x.go", "x.go"},
+		"a/with space b/with space": {"with space", "with space"},
+		"a/old b/new":               {"old", "new"},
+	} {
+		o, n := gitHeaderPaths(in)
+		if o != want[0] || n != want[1] {
+			t.Errorf("gitHeaderPaths(%q) = %q, %q; want %q", in, o, n, want)
+		}
+	}
+}
+
+const sampleDiff = `diff --git a/render.go b/render.go
+index 1111111..2222222 100644
+--- a/render.go
++++ b/render.go
+@@ -10,4 +10,5 @@ func main() {
+ 	ctx := context.Background()
+-	old := "日本語 text that is quite long and must wrap somewhere on a narrow phone screen"
++	new := "日本語 text that is quite long and must wrap somewhere on a narrow phone screen"
++	evil := "` + "\x1b]52;c;ZXZpbA==\x07\u202e" + `"
+ 	return
+@@ -40,2 +41,2 @@
+-x
++y
+diff --git a/old name.txt b/new name.txt
+similarity index 100%
+rename from old name.txt
+rename to new name.txt
+diff --git a/bin.dat b/bin.dat
+index 1111111..2222222 100644
+Binary files a/bin.dat and b/bin.dat differ
+`
+
+var escRE = regexp.MustCompile(`\x1b\[[0-9;]*[mK]|\x1b\]133;A\x07|\x1b\]8;;[^\x1b]*\x1b\\`)
+
+func TestParseFiles(t *testing.T) {
+	files := parseFiles(splitLines(sampleDiff), nil)
+	if len(files) != 3 {
+		t.Fatalf("%d files, want 3", len(files))
+	}
+	f := files[0]
+	if f.Path != "render.go" || f.Added != 3 || f.Removed != 2 || len(f.Hunks) != 2 {
+		t.Errorf("file 0 = %+v", f)
+	}
+	if l := f.Hunks[0].Lines[2]; l.Kind != '+' || l.New != 11 || l.Old != 0 {
+		t.Errorf("line = %+v", l)
+	}
+	if f := files[1]; f.Status != 'R' || f.OldPath != "old name.txt" || f.Path != "new name.txt" {
+		t.Errorf("rename = %+v", f)
+	}
+	if f := files[2]; !f.Binary || f.Path != "bin.dat" {
+		t.Errorf("binary = %+v", f)
+	}
+}
+
+func TestRenderWidthAndSafety(t *testing.T) {
+	files := parseFiles(splitLines(sampleDiff), nil)
+	d := &Diff{Files: files}
+	for _, w := range []int{20, 33, 46, 80, 120} {
+		for _, layout := range []Layout{LayoutDesktop, LayoutMobile} {
+			rows, idx := Render(d, Meta{Repo: "repo", Scope: ScopeUncommitted, Label: "HEAD…working tree"}, w, layout, RenderOptions{Comments: map[string][]Comment{lineKey("render.go", "new", 11): {{Path: "render.go", Side: "new", Line: 11, Text: "a comment that is long enough to wrap on a narrow screen, with \x1b[31m in it"}}}})
+			if idx.Rows != len(rows) {
+				t.Errorf("index rows %d, want %d", idx.Rows, len(rows))
+			}
+			for i, r := range rows {
+				plain := escRE.ReplaceAllString(r, "")
+				if strings.ContainsFunc(plain, func(r rune) bool { return r < 0x20 || r == 0x7f || r == 0x202e }) {
+					t.Errorf("w=%d %s row %d has a control character: %q", w, layout, i, r)
+				}
+				if got := runewidth.StringWidth(plain); got > w {
+					t.Errorf("w=%d %s row %d is %d wide: %q", w, layout, i, got, plain)
+				}
+			}
+			for _, f := range idx.Files {
+				if !strings.Contains(rows[f.Row], promptMark) {
+					t.Errorf("w=%d %s: file %s row %d has no mark", w, layout, f.Path, f.Row)
+				}
+			}
+			all := escRE.ReplaceAllString(strings.Join(rows, "\n"), "")
+			if w >= 46 && (!strings.Contains(all, "<U+001B>]52") || !strings.Contains(all, "<U+202E>")) {
+				t.Errorf("w=%d %s: hidden characters not marked", w, layout)
+			}
+		}
+	}
+}
+
+func TestWrapCells(t *testing.T) {
+	cs := cellsOf([]Run{{Text: "aaaa bbbb cccc"}}, 0)
+	var got []string
+	for _, row := range wrapCells(cs, 10, 6) {
+		var b strings.Builder
+		for _, c := range row {
+			b.WriteString(c.text)
+		}
+		got = append(got, b.String())
+	}
+	want := []string{"aaaa bbbb ", "cccc"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("wrap = %q, want %q", got, want)
+	}
+	// A wide character never splits.
+	cs = cellsOf([]Run{{Text: "日本語"}}, 0)
+	for _, row := range wrapCells(cs, 3, 3) {
+		if cellsWidth(row) > 3 {
+			t.Errorf("row too wide: %d", cellsWidth(row))
+		}
+	}
+}
+
+func TestParseInput(t *testing.T) {
+	in := []byte("a\x1b[<0;5;2M\x1b[<0;5;2m\x1b[<65;1;1M\x1b[200~x\ny\x1b[201~\r\x7f\x1b[A日")
+	evs, rest := parseInput(in)
+	if len(rest) != 0 {
+		t.Fatalf("rest %q", rest)
+	}
+	var got []string
+	for _, e := range evs {
+		switch e.kind {
+		case inKey:
+			got = append(got, "key:"+e.key)
+		case inTap:
+			got = append(got, fmt.Sprintf("tap:%d,%d", e.x, e.y))
+		case inWheel:
+			got = append(got, fmt.Sprintf("wheel:%d", e.dy))
+		case inPaste:
+			got = append(got, "paste:"+e.text)
+		}
+	}
+	want := "key:a tap:4,1 wheel:1 paste:x\ny key:enter key:backspace key:up key:日"
+	if strings.Join(got, " ") != want {
+		t.Errorf("got  %q\nwant %q", strings.Join(got, " "), want)
+	}
+	// An incomplete sequence waits for more bytes.
+	if evs, rest := parseInput([]byte("\x1b[<0;5")); len(evs) != 0 || len(rest) == 0 {
+		t.Errorf("incomplete: %v %q", evs, rest)
+	}
+}

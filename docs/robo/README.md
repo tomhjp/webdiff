@@ -1,0 +1,598 @@
+Keywords: robo, rex, terminal diff viewer, scrollback, osc 133, lua, mobile, design doc, tracker
+
+# robo: Rex for terminals, and diff viewers in the terminal
+
+Status: **experiments, with a first decision (2026-12-19).** Rex manages
+the terminals. The native apps stay, without terminals (docs/split D30).
+`robo diff` has two views that stay: the full-screen view for review on
+the Mac, and the scrollback view for reading on iOS. Which diff view to use
+where is still open, and depends on which one the user uses most. See
+[Decisions](#decisions).
+This doc is the tracker for the goals, the decisions, and the progress.
+Change it when a goal or a decision changes, and add a line to the
+[log](#log).
+
+Files:
+
+- `cmd/robo/main.go`: the CLI (`robo diff`, `robo diff-index`, `robo rex-lua`).
+- `cmd/robo/robo.lua`: the Rex actions and the key mode (embedded in the
+  binary; `robo rex-lua` prints it).
+- `internal/robodiff/`: the viewer. `git.go` (scopes, private index),
+  `pipeline.go` (diff, delta, zip), `sgr.go` (escape sequences, hidden
+  characters), `layout.go` (rows, gutters, wrap, marks, index), `view.go`
+  (the interactive loop).
+- `internal/robodiff/tuiview.go`, `tui.go`: the full-screen view
+  (`robo diff -tui`), and its input (keys, taps, wheel) and drawing.
+- `internal/robodiff/nav.go`: the navigator (`robo nav`), for iOS.
+- `internal/robodiff/comments.go`, `rex.go`: the comment store, and the
+  `rex` CLI calls (paste into the agent).
+- `docs/robo/dev/rexshot.sh`: a screenshot of `robo diff` as a real Rex
+  terminal on this host shows it. `docs/robo/img/`: screenshots.
+
+## Decisions
+
+- 2026-12-19, the user's decision after the experiments below:
+  - Rex manages the terminals, on the Mac and on iOS. The native apps keep
+    the diff, the files, the review, and the GitHub workflows, but have no
+    terminals (docs/split/README.md, D30).
+  - The full-screen view (`robo diff -tui`) is the diff viewer and
+    reviewer **on the Mac**. Its scrolling by whole rows is acceptable
+    where the program runs near the screen.
+  - The scrollback view (`robo diff`) is the diff viewer **on iOS**: Rex
+    scrolls it on the phone. Since 2026-12-19, iOS starts in the
+    [navigator](#the-navigator-robo-nav-for-ios), which opens one file at
+    a time in the scrollback view.
+  - `robo_diff` picks the view from the app's platform: iOS gets the
+    scrollback view, the Mac gets the full-screen view, both in a split
+    beside the agent. `mode=` and `settings.mode` change the view, and
+    `placement=tab` opens a new tab.
+  - More experiments with the diff views, which depend on use.
+- Tried and dropped: floating layers for controls (iOS shows each layer
+  on its own page), and DEC smooth scroll (Rex for iOS does not animate
+  mode 4).
+
+## Goal
+
+The first goal (now changed by the [decisions](#decisions)): a much
+smaller webdiff, with Rex as the only UI, on the Mac and on iOS. No web
+app, no SwiftUI apps, no `wdd`. What webdiff adds to Rex is:
+
+1. **`robo diff`**, a diff viewer in a terminal block. This is the hard
+   part, and the first goal.
+2. **Rex Lua extensions** (`cmd/robo/robo.lua`): actions and key modes that
+   give the terminal the controls of webdiff.
+3. **The `robo` CLI**: small opinionated automation, such as "new
+   worktree with an agent", "remove worktree and its sessions".
+4. **A small sandbox API**, mostly to serve git data for the diff on the
+   laptop.
+
+## Requirements
+
+Status: **set** (agreed), **proposed** (agree or change), **open**.
+
+### Diff viewer
+
+| ID | Requirement | Status |
+|---|---|---|
+| D1 | Fast. The viewer works on local data: a local repo, or a local mirror of the sandbox (laptop). Scrolling never waits for the network or for a process. | set |
+| D2 | It shows the diff in the style of the local git config: the `core.pager` delta config (colors, syntax theme, line numbers, word diff). | set |
+| D3 | Smooth scrolling, with partial lines, with trackpad and touch momentum. | set |
+| D4 | Desktop: about the same keys as rexdiff (j/k, ctrl+d/u, ]/[ change, files, scopes, q). | set |
+| D5 | Mobile: a layout for a narrow phone screen that is close to the webdiff diff page: file headings, a line-number gutter, add/delete backgrounds across the full width, wrapped lines that keep the gutter column. | set |
+| D6 | Scopes: uncommitted (with untracked files that are not ignored), branch (merge base to working tree), last commit. Later: last agent turn, a selection of commits. | proposed |
+| D7 | The viewer never changes the repo: no real index change, no refs. | set |
+| D8 | On the laptop, text from the sandbox is hostile. Only local git and the local delta add escape sequences. Control and bidi characters in sandbox text show as visible marks (`<U+001B>`). | set |
+| D9 | Review comments and "send to agent", as webdiff and rexdiff do. | open (phase 3) |
+
+### Rex and the CLI
+
+| ID | Requirement | Status |
+|---|---|---|
+| R1 | Rex config in Lua does only the Rex part: actions, keys, layout. The logic is in `robo`, so that a person can also run it by hand. | set |
+| R2 | The same `robo.lua` works on the Mac server and on the sandbox server. | proposed |
+| R3 | Actions: open the diff, jump to a file (palette), new worktree with an agent, remove worktree and its sessions, open the diff of the agent beside you. | proposed |
+
+### Security
+
+The model of [docs/security.md](../security.md) stays: the sandbox is not
+trusted, and it must not get more reach through robo.
+
+| ID | Requirement | Status |
+|---|---|---|
+| S1 | The laptop opens all connections to the sandbox. The sandbox API is on the Tailscale IP of the sandbox with a node allowlist (as the sandbox service today). | set |
+| S2 | The laptop runs git on sandbox objects with the safety settings of `internal/wdd/git.go`: no hooks, no filters, no textconv, no ext diff, fsck on fetch. | set |
+| S3 | The Mac app must not use Lua from the sandbox. Checked on 2026-12-18 (app 1.0.2-snapshot.2456): the Mac app does not run sandbox actions or key bindings (`~/investigations/2026-12-18-rex-remote-trust`). Test again after Rex updates. | set |
+| S4 | Keep Rex "Remote Control" off on the Mac. robo must not need it. | set |
+
+## Architecture
+
+```
+ Mac (trusted)                                 sandbox (not trusted)
+┌───────────────────────────────┐             ┌──────────────────────────────┐
+│ Rex for Mac                   │   ssh       │ rex server                   │
+│  ├ sandbox session (agent) ───┼────────────▶│  ├ agent blocks (pi)         │
+│  └ local session              │             │  └ robo diff --layout mobile │
+│     └ robo diff (local) ──────┼─┐           │      (for iOS)               │
+│ Mac rex server + robo.lua     │ │  git      │ robo serve (phase 2):        │
+│ git mirrors, local delta      │ └──────────▶│  snapshot (private index),   │
+└───────────────────────────────┘  fetch      │  git upload-pack             │
+ iPhone: Rex for iOS ─────────────────────────▶ (same rex server)            │
+                                              └──────────────────────────────┘
+```
+
+- **Laptop**: `robo diff` runs on the Mac, in a block of a local Rex
+  session. It asks the sandbox for a snapshot of the checkout, fetches the
+  objects into a local bare mirror, and renders with the local git and
+  delta. It does not trust any byte from the sandbox (D8, S2).
+- **Mobile**: iOS has no local programs, so `robo diff` runs on the
+  sandbox, in a block next to the agent. The sandbox renders, and Rex
+  shows the terminal. The phone trusts the sandbox for this view only as
+  much as it trusts any sandbox terminal.
+- **Sandbox API** (phase 2): only the snapshot and the git transfer. The
+  current sandbox service already has both (`Snapshot` and
+  `/git/<repo>.git`, `cmd/webdiff/sandbox_export.go`). The first version
+  can use it as it is.
+
+### The diff viewer: scrollback rendering
+
+A full-screen TUI (rexdiff, less) redraws whole rows, so it cannot scroll
+by pixels (D3). Only the terminal's own scrollback can, and Rex has a
+"Smooth Scrolling" setting for it. So `robo diff` does not use the
+alternate screen:
+
+1. It computes the diff and lays it out for the exact width of the pane.
+   It wraps lines itself, so that one output row is one terminal row.
+2. It clears the screen and the scrollback, and prints all the rows.
+   Rex keeps them in its scrollback (about 64 MiB, which is about 100,000
+   rows). Trackpad, touch, momentum, find (cmd+f), selection, and copy
+   mode are all native Rex.
+3. It puts an OSC 133 prompt mark (`ESC ] 133 ; A`) on each file heading
+   and on each hunk after the first of a file. Rex's
+   `client.prompt.next` and `client.prompt.previous` (cmd+down and cmd+up)
+   then jump from change to change.
+4. It writes an index of the rows (files, hunks) to
+   `$XDG_RUNTIME_DIR/robo/diff-<block>.json` (or `$TMPDIR`). Lua actions
+   read it with `robo diff-index`, for example to jump to a file from the
+   command palette: `client.scroll.top`, then
+   `client.scroll.lines{count=row}`. `robo diff-index -after N` waits for
+   a new render, because Lua in a config file has no `rex.sleep`.
+5. It stays in the foreground, in raw mode, for the keys that need it: `r`
+   (render again), `u`/`b`/`c` (scope), `l` (layout), `q`. It renders again
+   when the pane changes size. It checks the checkout every 2 seconds, and
+   shows "changed" in the title when the diff is old. It does not render
+   again by itself, because that would lose the scroll position.
+
+Navigation keys are a Rex **key mode** (`robodiff`) that maps keys to the
+client's own scroll actions, so they do not go through Lua or the program:
+
+| Key | Action |
+|---|---|
+| j / k | `client.scroll.lines` ±1 (shift: ±5) |
+| ctrl+d / ctrl+u | `client.scroll.pages` ±0.5 |
+| space / shift+space | `client.scroll.pages` ±1 |
+| g / shift+g | `client.scroll.top` / `client.scroll.bottom` |
+| ] / [ | `client.prompt.next` / `client.prompt.previous` (change) |
+| n / shift+n | the same as ] and [ |
+| f | `robo_diff_files`: pick a file in the palette, and jump to it |
+| r, u, b, c | `robo_diff_refresh`: type the key into `robo diff`, wait for the render, show the top |
+| q | `robo_diff_close`: close the pane and leave the mode |
+| escape | leave the mode |
+
+Keys that the mode does not bind go to `robo diff` (the mode is not
+exclusive).
+
+### The diff pipeline
+
+For a base and a target (commits or trees):
+
+1. `git diff --no-color` gives the text, the kind, and the line numbers of
+   each line (canonical).
+2. `git diff --color=always`, split into files and given to the local
+   pager with `--color-only` (delta) in parallel, gives the styles.
+   `--color-only` keeps one output line for each input line, so the two
+   outputs zip by line number. No terminal emulator is necessary.
+3. A small parser keeps only SGR (`CSI … m`) and erase-line (`CSI K`, for
+   the background fill). The visible text of each styled line must be the
+   canonical text. If it is not (for example a file has an ESC byte), the
+   line shows the canonical text without styles, with marks for hidden
+   characters (D8).
+4. The layout gives each body line a gutter and the code, and wraps the
+   code to the width:
+   - **desktop**: the delta gutter (`12 ⋮ 13 │`) as delta made it. A
+     continuation row has a blank gutter.
+   - **mobile**: a compact gutter with one number (the new line, or the
+     old line for a deletion) and a `+`/`-` mark. Code wraps with the
+     gutter kept.
+   - Our own file headings (a bar with the path and `+a −d`) and hunk
+     headings, so that the marks and the index are exact.
+
+The private index is `internal/gitindex`, the same as webdiff: a copy of
+the index, `add -A`, `write-tree`, with the objects in a private object
+directory.
+
+## The navigator (`robo nav`, for iOS)
+
+A full-screen view (taps, a heading row) of the changes of the branch,
+which opens the diff of one file at a time in a split, in the scrollback
+view, so that Rex scrolls it.
+
+- **Changes view**: the branch and its base, **All changes** (merge base
+  to working tree) with its files and lines, **● Uncommitted** (if there
+  are uncommitted changes), and one row for each commit (newest first,
+  without merges, at most 200) with its lines. A tap on a row shows its
+  files. With no commits on the branch, the navigator starts in the files
+  view of all changes.
+- **Files view**: the change at the top (its label and size), and one row
+  for each file with its status and lines. A tap on a file shows its diff
+  in the **file pane**: a split below the navigator on a narrow screen
+  (the navigator keeps 35%), else at the right (40%).
+- **File pane** (`robo diff -file <path> [-old-file] -scope … [-commit]`,
+  label `robo-file`): one file, with no summary. The navigator reuses it:
+  it writes a `Request` (`RequestPath`) and types `o` into it. The pane
+  writes its mode in its index (`Mode`), and the navigator reads it every
+  2 seconds.
+- **Read / ✎ Comment**: a row in the navigator, when a file pane is open.
+  It types `R` or `C` into the pane, which asks for the scrollback view
+  (read) or the full-screen view (comment: tap a line to comment). They ask
+  for a mode, and do not switch it (`t` switches, for a keyboard), so an
+  old idea of the mode in the navigator cannot switch it back. The
+  full-screen view also has a **◂ Read** button. Both views read one
+  stdin, and the switch keeps the process and the diff.
+- Opening the navigator, opening a file, and a mode button move the focus
+  to that pane.
+- **Images**: a binary image file (png, jpeg, gif, webp, bmp, tiff) in the
+  file pane shows its old and new image (size, format, bytes), drawn with
+  half blocks: text in the scrollback, so Rex scrolls it, at two pixels a
+  cell. Sharp images would need kitty graphics (not tried on iOS).
+- A new file pane shows the end of the file: a program cannot move the
+  view of the scrollback (Q4), except with Remote Control on in the app
+  (see [Remote Control](#remote-control-an-experiment-since-2026-12-19)).
+- Taps in a full-screen pane open the iOS keyboard. Settings › Keyboard ›
+  Open Keyboard Manually stops that; the keyboard button then opens it.
+- **Heading row**: **Changes**, **Files** (all changes), **Send n ▸** when
+  there are comments (pastes the review into the agent's pane), **✕**
+  (closes the navigator and its file pane).
+- The navigator loads again when the branch or the working tree changes
+  (every 2 seconds).
+- Keys: j/k, h or esc (changes), f (files), t (mode of the pane), r, q.
+- `robo_diff` opens it from iOS (`mode=nav`).
+
+## Remote Control (an experiment, since 2026-12-19)
+
+The iPhone shows each pane as its own page, at the full size of the
+screen. Which page shows is the state of the app: a program can change the
+focus of the session (`session.focus_block`), but the app does not follow
+it. Only the app's own actions change the page or the scroll position. With
+Remote Control on in the app (Settings › General › Client Info), a program
+can ask the app to do them (`client.perform`). The user turned it on to try
+it, knowing the risks (docs/security.md, Known limits).
+
+- `robo_diff` gives `-client <ctx.client_id>` to robo. Without Remote
+  Control each call fails with "refused", and robo works as before.
+- The navigator shows itself when it starts, and shows the file pane when
+  it opens a file or changes its mode. The app has no action to focus one
+  pane, but `client.perform` takes a `block_id` for the action to start
+  from: `rexClient.show` does `pane.focus_next` from the block before the
+  pane in the layout. The focus of the session is not a sign of the page:
+  `session.focus_block` changes it and the app does not follow, so with an
+  app robo does not set it (an earlier version stopped at once because it
+  had set the focus itself).
+- `client.scroll.top` works only on a pane that the app shows ("isn't
+  available here right now"), so the file pane tries it for some seconds
+  after each render.
+- The scrollback view does `client.scroll.top` on its own block after each
+  render (`-client`), so a file opens at its start.
+- Tested 2026-12-19 from the sandbox: `pane.focus_next` moved the app's
+  focus; `client.scroll.top` and `client.scroll.bottom` on a block
+  answered "performed". A tap on a file in the navigator showed the file
+  pane on the phone.
+- The client ID of the app changes each time the app connects again (for
+  example after it was in the background). robo keeps the app's label,
+  platform, and Tailscale node (`appRef`), and finds the new connection
+  when a call fails with `not_found` or `client_unavailable`.
+- The panes that robo opens log to `$XDG_RUNTIME_DIR/robo/robo.log`.
+- Remote Control is for the whole app, for each action. Ask Superlogical
+  for a list of allowed actions, or a question before each one.
+
+## The full-screen view (`robo diff -tui`, for the Mac)
+
+The scrollback view cannot keep a row on the screen, act on a tap, or keep
+its place when it renders again. Floating layers did not help: iOS shows
+each floating layer on its own page (tried 2026-12-19, removed). So the
+experiment is a full-screen view that draws and scrolls the diff itself,
+to feel how much row-by-row scrolling over the network costs.
+
+- The rows are the same as in the scrollback view (`Render`, without the
+  OSC 133 marks), with a meta for each row (line, file heading, file in
+  the summary, comment), for taps.
+- **Heading row** (always on the screen): **Diff** / **Comments n** (the
+  two views), **Collapse** / **Expand** (all files), **↻ changed** when the
+  checkout changed, and the place in %. A tap on the rest of the row goes
+  to the top.
+- **Sticky file heading**: the first row of the body is the heading of the
+  file at the top. A tap on it folds the file. A tap on a folded heading
+  opens it. A tap on a file in the summary goes to it.
+- **Tap a line** (or its comment): a comment box at the bottom of the
+  screen, with the line, **Save**, and **✕**. Return saves. The comment
+  shows under its line at once, and the view keeps its place.
+- **Comments view**: the list, ✕ to delete, a tap on a comment goes to its
+  line, **Send to agent** pastes the review into the agent's pane (the pane
+  that you opened the diff from) and focuses it.
+- **Scrolling**: one row for each wheel step (`-wheel N` changes it). All
+  inputs that are already here go into one frame. A frame that only
+  scrolls moves the rows with a scroll region (DECSTBM and SU/SD) and
+  draws only the new rows, in one synchronized update (mode 2026).
+- **Keys**: j/k, ctrl+d/u, space/pgup/pgdown, g/G, ]/[ (change), f/F
+  (file), tab (view), z (fold all), r, u/b/c (scope), l (layout), q.
+- `robo_diff` opens this view from the Mac, and the scrollback view from
+  iOS (`mode=` and `settings.mode` change it).
+- For the Mac it must run on the Mac, on a local mirror (phase 2), and
+  with `robo.lua` in the Mac's own Rex config: the Mac app does not use
+  the sandbox's config.
+
+### Why it scrolls by whole rows
+
+A program owns the cells of the screen, not its pixels: the terminal
+protocol says which character is in which cell, and the app on the phone
+decides the pixels. There is no sequence for "this row 7 px lower". Also
+the program is on the sandbox and the pixels are on the phone, so each
+smooth frame would be a round trip, and a swipe comes as wheel steps with
+no pixel distance or speed. Rex has cursor shaders only, set in the app,
+not by a program. What was tried:
+
+- **DEC smooth scroll (mode 4)**: a VT100 animated the scroll of a region
+  when mode 4 was on. Rex knows the mode (DECRQM answers "reset"), but Rex
+  for iOS does not animate it (tried 2026-12-19 with a `-smooth` flag that
+  scrolled with IND and RI; removed).
+- **kitty graphics**: Rex's terminal on the sandbox answers the kitty
+  graphics query with OK. A program could draw rows as images, move them
+  by pixel offsets inside the cells, and follow a drag in pixels (mode
+  1016), at the cost of the font, the selection, find, and a lot of work.
+  Not pursued: a `robo probe` command for it was removed with the decision.
+
+## iOS controls in the scrollback view (analysis)
+
+Wanted: tap a gutter line to comment, a collapse/expand-all button that is
+always visible at the top, tap the top to scroll to the top.
+
+What the scrollback design permits:
+
+1. Rows in the scrollback cannot change. `robo diff` can only add rows at
+   the end, or clear and print all again.
+2. The scroll position belongs to the app. `robo diff` cannot read it or
+   set it, and a new print goes to the bottom.
+3. Only an action that a person starts (a key, the palette, a key-bound Lua
+   action) can scroll, with `rex.client.queue`. Things that the sandbox
+   starts by itself (`rex do`, event handlers) cannot, unless Remote
+   Control is on in the app.
+4. Mouse reporting gives screen positions, not scrollback rows, and
+   probably takes over touch scrolling. OSC 8 links are on the cells, so
+   they work at any place in the scrollback, and Rex sends
+   `terminal.url_clicked` (with the URL) to the server.
+
+Plan for each control:
+
+- **Tap the gutter to comment.** Each gutter number is an OSC 8 link
+  (`robo:c/<id>`). `robo diff` watches `rex events` for `url_clicked` in
+  its block, and runs `rex do robo_comment …`, which asks for the text with
+  `rex.ui.input` in the palette (it works from `rex do`). The comment shows
+  under the line at the next render. Until then the count is in the title
+  (the pane header). Another way: select lines, and use
+  `terminal.selection_copied` (the text has the gutter numbers).
+- **Collapse/expand all, always visible.** Nothing stays fixed in a
+  scrolling pane. Use a second pane with one row above the diff (`robo
+  bar`, buttons as links or mouse taps, safe because it does not scroll),
+  or custom keys on the iOS key bar that the `robodiff` mode maps to
+  actions. Collapse all fits on the screen. Expand all needs a scroll to
+  the top (point 3).
+- **Tap the top to scroll to the top.** iOS does this for its own scroll
+  views when you tap the status bar. It depends on Rex (Q11).
+
+Two things would remove most of the limits: Rex lets an action or a
+`url_clicked` handler scroll the app that clicked (a feature request), or
+Remote Control is on in the iOS app (then the sandbox can also open URLs
+and change settings in the app).
+
+## Rex Lua extension points
+
+From the review of the stream page features (Rex session of 2026-12-18).
+Most of webdiff's terminal page is in Rex already:
+
+| webdiff feature | In Rex |
+|---|---|
+| Jump to bottom | `client.scroll.bottom` (cmd+end) |
+| Prev / next message | `client.prompt.previous/next`, if pi keeps its OSC 133 marks (pi fullscreen mode, or a pi-tui patch for regular mode) |
+| Attach a file | Insert File / Insert Photo (`pane.insert_file`) |
+| Message box | iOS Compose Input (`client.composer.open`) |
+| Working/done status | OSC 7501 (pi has it): tab dots, notifications |
+| Restart / stop | `/new` in pi; close the tab |
+| Open the diff | `robo_diff` action (this doc) |
+| New worktree, remove | `robo_wt_new`, `robo_wt_rm` actions, which call `robo wt new` and `robo wt rm` |
+
+Facts about Rex Lua that the design uses:
+
+- The server that owns the config runs the actions. The Mac app uses the
+  config of its own local server, and `rex.exec` in a Mac action runs on
+  the Mac. `rex.exec.session` runs a command on the host of the session.
+- `rex.ui.pick` and `rex.ui.input` ask in the command palette (Mac and
+  iOS).
+- `rex.client.queue(action, args)` asks the client that ran the action to
+  do one of its actions (scroll, enter a mode). It needs no Remote Control
+  when a person ran the action. From `rex do` with no `-C`, the action runs
+  but the client actions are not delivered.
+- Key modes (`mode/key`) are active only after `client.mode.enter`.
+- `rex.sleep` and `rex.wait` are missing in a config file (only in
+  scripts). An action waits with a blocking `rex.exec`.
+- The API calls of an action go to the server that owns the action's
+  session. So a Mac action in a sandbox session makes its blocks on the
+  sandbox (Q3).
+- The client that made a block owns its size. To resize a block from the
+  CLI, take it with `session.own_block` and resize in the same connection
+  (`docs/robo/dev/resize.lua`).
+
+## The robo CLI (planned)
+
+| Command | What |
+|---|---|
+| `robo diff [dir]` | The viewer (phase 1). |
+| `robo wt new <repo> <topic>` | Create the worktree `tomhjp/<topic>` with the webdiff agent API, open a Rex session in it, and start pi. |
+| `robo wt rm [dir]` | Remove the worktree and its sessions (with `setsid`, because it kills the session that runs it). |
+| `robo serve` | Phase 2: the sandbox API (snapshot and git), if the sandbox service is too large. |
+| `robo sync <checkout>` | Phase 2, laptop: snapshot and fetch into the mirror. `robo diff --remote` calls it. |
+
+## Plan
+
+1. **Phase 1, the viewer (now).** `robo diff` on a local repo: the
+   pipeline, both layouts, the marks, the index, the keys, the resize, the
+   watch. `rex/robo.lua` with the mode and the actions. Test on the
+   sandbox with `rex capture`, then on iOS and the Mac by hand.
+2. **Phase 2, the laptop.** `robo diff --remote <sandbox>:<checkout>`
+   with a local mirror, on the current sandbox service. Open it from a Mac
+   action in a local session.
+3. **Phase 3, review.** Comments on lines, and send to the agent.
+4. **Phase 4, the CLI.** `robo wt new`, `robo wt rm`, and their actions.
+
+## Open questions and things to test on the devices
+
+- Q1. Does `client.prompt.next` put the mark at the top of the view? Does
+  it skip marks that are close together?
+- Q2. Does iOS get its key bindings and actions from the sandbox server
+  (its home server)? The Mac app does not.
+- Q3. Can a Mac action make a block in a local session from a key press in
+  a sandbox session (`ctx.server` is set)? The docs say that the API calls
+  go to the server of the action's session, so probably not. Then the Mac
+  viewer opens in its own local session or window.
+- Q4. After a render, the view is at the bottom. The `robo_diff` action
+  waits for the index and then queues `client.scroll.top`. When you press
+  `r` without the action, you must press `g`. Rex has no API to read or
+  set the scroll position. Ask Superlogical for "scroll to row" and "read
+  scroll position".
+- Q5. A resize (a phone that turns) renders again and loses the place.
+  Same cause as Q4.
+- Q6. Does Rex draw anything for OSC 133 marks (a gutter mark)? Does an
+  OSC 133 `A` clear the OSC 7501 status (not a problem now: `robo diff`
+  reports no status)?
+- Q7. How large a diff is still fast over the network to iOS? Answer
+  (2026-12-18): fast for the sizes tried.
+- Q8. On iOS, does a tap on an OSC 8 link with a custom scheme send
+  `terminal.url_clicked` to the server? Does the app also try to open it,
+  or ask? Does "Links that open apps: never" stop the question and keep the
+  event?
+- Q9. Does a `rex.ui.input` from `rex do` (no client) show on the phone?
+- Q10. Do custom keys on the iOS key bar go through the keymap, so that a
+  key in the `robodiff` mode can run `client.scroll.top`? Is the key bar
+  visible when the keyboard is closed?
+- Q11. Does a tap on the iOS status bar scroll the terminal to the top?
+- Q12. When the view is not at the bottom, does Rex keep the view still
+  when new rows come at the end?
+- Q14. Does a tap in a pane with mouse reporting come to the program as a
+  click, and does it open the on-screen keyboard? (Settings › Keyboard ›
+  Open Keyboard Manually stops that.)
+- Q15. In the full-screen view on iOS: how many wheel steps does a swipe
+  send, is there momentum, and how much does the row-by-row scrolling and
+  the round trip bother you?
+- Q19. Does Rex animate a scroll region with mode 4 on? Answer
+  (2026-12-19): no, not on iOS.
+- Q20. A file pane should open at the start of the file. Only an action
+  that a person starts can scroll (`client.scroll.top`). Do custom keys on
+  the iOS key bar go through the keymap (Q10), so that one key can scroll
+  to the top? Else it is a feature request to Rex. With Remote Control on,
+  robo does it (2026-12-19).
+
+Q13, Q16 to Q18 were not answered: floating layers and the probe were
+dropped.
+
+## Progress of phase 1
+
+- [x] Scopes: uncommitted (private index), branch, last commit.
+- [x] The pipeline: canonical and colored diffs, delta `--color-only` in 4
+  processes, the zip, the fallback to plain text with marks. On the webdiff
+  repo, 119 files and 16,000 lines take 0.5 s (delta is 0.4 s of it).
+- [x] Desktop layout (delta gutter) and mobile layout (compact gutter,
+  break indent), file headings, hunk headings, summary.
+- [x] OSC 133 marks, the row index, `robo diff-index`.
+- [x] The interactive loop: keys, render again on resize, watch with
+  "changed" in the title.
+- [x] `robo.lua`: `robo_diff`, `robo_diff_files`, `robo_diff_refresh`,
+  `robo_diff_close`, the `robodiff` mode. Installed on the sandbox
+  (`~/.config/rex/robo.lua`, the last lines of `init.lua`).
+- [x] Tests: SGR parser, zip, file parser, rows never wider than the
+  terminal, hidden characters marked.
+- [ ] Test on iOS and the Mac (Q1, Q2, Q4, Q6, Q7).
+- [x] Floating layers: button bar, comment box, comment view. Rejected:
+  iOS shows each layer on its own page. Removed.
+- [x] Full-screen view (`-tui`): heading row, sticky file heading, taps
+  (comment, fold, go to file), comment box, comments view, send to agent,
+  scroll by scroll region. Tested on the sandbox with keys, taps, and
+  wheel steps typed into the pane. To feel on the phone (Q15).
+- [ ] Keep the place after a resize or a render again, if Rex can (Q4,
+  Q5).
+
+## Try it
+
+On the sandbox (for iOS, or a Mac in a sandbox session):
+
+1. The binary is `~/go/bin/robo`, and the Lua is in `~/.config/rex`. To
+   update them: `go install ./cmd/robo && robo rex-lua >
+   ~/.config/rex/robo.lua && rex config reload`.
+2. In a pane of a checkout, run **robo: Open Diff** from the command
+   palette (or alt+cmd+d with a keyboard). Or run `robo diff` in any pane.
+3. With smooth scrolling on (Settings › Terminal › Scrolling), scroll with
+   touch or the trackpad. With a keyboard, use the keys of the
+   [mode](#the-diff-viewer-scrollback-rendering). **robo: Go to File in
+   Diff** jumps to a file.
+
+On iOS, **robo: Open Diff** opens the scrollback view in a split.
+
+On the Mac, with a local clone: copy `robo` (`GOOS=darwin GOARCH=arm64 go
+build ./cmd/robo`) to the PATH, then run `robo diff -tui` in a local pane.
+For **robo: Open Diff** (which opens the full-screen view from the Mac),
+add the Lua to the Mac's own `~/.config/rex` (the Mac app does not use the
+sandbox's config). The diff of a sandbox checkout on the Mac needs phase 2
+(the local mirror).
+
+To remove it from the sandbox: delete the last three lines of
+`~/.config/rex/init.lua` (or restore `init.lua.bak-robo`), delete
+`robo.lua`, and run `rex config reload`.
+
+## Log
+
+- 2026-12-18: Started. Looked at rexdiff (Bubble Tea, alternate screen,
+  talks to Rex with the `rex` CLI). Chose scrollback rendering for D3.
+  Wrote this doc.
+- 2026-12-18: Phase 1 code: `robo diff`, `robo.lua`, tests, the
+  screenshot harness. Installed on the sandbox for a test on iOS. Fixed
+  during tests: delta cuts lines over 512 bytes (now `--max-line-length
+  0`), an empty context line fell back to plain text.
+- 2026-12-18: Tested on iOS: scrolling feels good, the diff looks good,
+  and it is fast over the network. Wrote the design of the iOS controls,
+  and Q8 to Q12.
+- 2026-12-19: Moved the work to the main checkout (webdiff work happens on
+  main). Built the floating-layer panes: button bar, comment box, comment
+  view, comment store, links on the line numbers, collapse. Found: `rex
+  api call -s` takes only a session (use `REX_SESSION`), not a block.
+- 2026-12-19: iOS shows floating layers on their own pages, so removed
+  them. Built the full-screen view (`robo diff -tui`) to feel the cost of
+  row-by-row scrolling, and made it the default of `robo_diff`.
+- 2026-12-19: Added `robo probe` and `robo diff -tui -smooth` to test
+  whether a full-screen view can scroll by pixels (Q16 to Q19).
+- 2026-12-19: The user's decision (see [Decisions](#decisions)): Rex for
+  terminals, native apps without terminals, the full-screen view on the
+  Mac, the scrollback view on iOS. Mode 4 is not animated on iOS. Removed
+  the probe and `-smooth`. `robo_diff` picks the view by platform.
+- 2026-12-19: iOS opens the diff in a split too, as the Mac does.
+- 2026-12-19: The navigator (`robo nav`): changes view (all, uncommitted,
+  commits, with sizes), files view, a file pane in a split (scrollback),
+  and a switch of the pane to the full-screen view to comment. iOS starts
+  in it.
+- 2026-12-19: Fixed the mode that switched back (the navigator asks for a
+  mode with R or C, and drops an old check). Focus goes to the new pane.
+  Images in the file pane, with half blocks.
+- 2026-12-19: Images with kitty graphics in the scrollback view (half
+  blocks in the full-screen view). No hint in the comment box.
+- 2026-12-19: Remote Control experiment: robo shows the panes it opens and
+  scrolls a new diff to the top (see [Remote Control](#remote-control-an-experiment-since-2026-12-19)).
+- 2026-12-19: Fixed: the app's client ID changes when it connects again,
+  so robo finds the app again by its label, platform, and node.
+- 2026-12-19: Fixed: show a pane with `pane.focus_next` from the block
+  before it, not by the focus of the session; retry the scroll to the top.

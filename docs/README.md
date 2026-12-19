@@ -25,3 +25,5 @@ out of date. If a doc and the code do not agree, the code is correct.
 - [issues.md](issues.md): the GitHub issues of each branch.
 - [terminal-palette.md](terminal-palette.md): match the colours of your
   terminal.
+- [robo/](robo/README.md): robo, an experiment: webdiff with Rex as the
+  only UI, and a diff viewer in the terminal.
