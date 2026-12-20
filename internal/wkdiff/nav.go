@@ -27,7 +27,10 @@ type NavConfig struct {
 	// Control on in the app, the navigator asks it to show the panes
 	// that it opens.
 	Client string
-	Log    func(format string, args ...any)
+	// Background keeps the navigator from showing itself when it
+	// starts, for a pane that opens beside the pane that you use.
+	Background bool
+	Log        func(format string, args ...any)
 }
 
 const (
@@ -120,7 +123,9 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 		}
 	}()
 	nv.draw()
-	nv.showPane(ctx, "")
+	if !cfg.Background {
+		nv.showPane(ctx, "")
+	}
 
 	tick := time.NewTicker(watchEvery)
 	defer tick.Stop()

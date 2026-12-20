@@ -142,6 +142,7 @@ func navCmd(ctx context.Context, args []string) error {
 	base := fs.String("base", "", "the base branch (default: the default branch)")
 	agent := fs.String("agent", "", "Rex block of the agent that gets the comments")
 	client := fs.String("client", "", "the Rex app that opened the navigator: with Remote Control, wk shows the panes it opens")
+	background := fs.Bool("background", false, "do not show the navigator when it starts")
 	fs.Parse(args)
 	dir := "."
 	if fs.NArg() > 0 {
@@ -149,11 +150,12 @@ func navCmd(ctx context.Context, args []string) error {
 	}
 	logger := defaultLog("nav")
 	return wkdiff.Nav(ctx, wkdiff.NavConfig{
-		Dir:    dir,
-		Base:   *base,
-		Agent:  *agent,
-		Client: *client,
-		Log:    logger.Printf,
+		Dir:        dir,
+		Base:       *base,
+		Agent:      *agent,
+		Client:     *client,
+		Background: *background,
+		Log:        logger.Printf,
 	})
 }
 
