@@ -28,14 +28,10 @@ func newRexClient() (*rexClient, bool) {
 	if b == "" {
 		return nil, false
 	}
-	bin := "rex"
-	if d := os.Getenv("REX_BIN_DIR"); d != "" {
-		bin = d + "/rex"
-	}
 	c := &rexClient{
 		block:   b,
 		session: os.Getenv("REX_SESSION"),
-		bin:     bin,
+		bin:     rexBin(),
 	}
 	if c.session == "" {
 		// "rex api call -s" takes only a session.
@@ -65,13 +61,18 @@ func (c *rexClient) run(ctx context.Context, args ...string) ([]byte, error) {
 }
 
 // call calls a server method with args as JSON, and decodes the reply
-// into reply if it is not nil.
+// into reply if it is not nil. It calls in the session of c, or with no
+// session if c has none.
 func (c *rexClient) call(ctx context.Context, method string, args, reply any) error {
 	body, err := json.Marshal(args)
 	if err != nil {
 		return err
 	}
-	out, err := c.run(ctx, "api", "call", "-s", c.session, method, string(body))
+	argv := []string{"api", "call"}
+	if c.session != "" {
+		argv = append(argv, "-s", c.session)
+	}
+	out, err := c.run(ctx, append(argv, method, string(body))...)
 	if err != nil || reply == nil {
 		return err
 	}

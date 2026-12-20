@@ -1,0 +1,330 @@
+package wkdiff
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/tomhjp/webdiff/internal/worktree"
+)
+
+// This file is "wk <name>": it starts work on a branch. It makes a
+// managed worktree for the branch as webdiff does (internal/worktree),
+// opens a Rex session in it with the agent in the first pane and the diff
+// beside it, and asks the app to show the session. It does not need
+// webdiff: webdiff finds the new worktree with its next scan.
+//
+// It is for Rex on iOS now: wk runs on the sandbox, and the app switches
+// to the session only with Remote Control on. A version for the Mac will
+// run on the Mac.
+
+// WorkConfig is the config of Work.
+type WorkConfig struct {
+	// Name is what to work on: a topic (letters, digits, and dashes),
+	// which is the branch Prefix+Name, or a branch name with a slash.
+	Name string
+	// Dir is a directory in the repo or managed worktree to start from.
+	Dir string
+	// Prefix is the prefix of the branch of a topic, for example
+	// "tomhjp/".
+	Prefix string
+	// Agent is the shell command of the agent in the first pane, for
+	// example "pi".
+	Agent string
+	// Client is the Rex app to switch to the session. If it is "", it
+	// is the app that owns the pane of wk (REX_BLOCK).
+	Client string
+	// Bin is the wk binary that the diff pane runs.
+	Bin string
+	// Out gets the messages for the user.
+	Out io.Writer
+}
+
+// topicRE matches a topic: the part of a branch name after the prefix.
+var topicRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+
+// WorkBranch returns the branch for name: prefix+name for a topic, and
+// name itself if it has a slash.
+func WorkBranch(name, prefix string) (string, error) {
+	switch {
+	case strings.Contains(name, "/"):
+		if strings.HasPrefix(name, "-") || exec.Command("git", "check-ref-format", "refs/heads/"+name).Run() != nil {
+			return "", fmt.Errorf("%q is not a branch name", name)
+		}
+		return name, nil
+	case topicRE.MatchString(name):
+		return prefix + name, nil
+	default:
+		return "", fmt.Errorf("%q is not a topic (letters, digits, and dashes) or a branch with a slash", name)
+	}
+}
+
+// work is the managed worktree of a branch.
+type work struct {
+	Branch  string
+	Path    string // the directory of the worktree
+	Slug    string // "<repo>-<leaf>"
+	Session string // the name of the Rex session
+}
+
+// ensureWorktree makes the managed worktree of branch in repo (a main
+// repo), as webdiff does: at <root>/wt/<repo>/<leaf>, where
+// <root>/<repo> is repo. add has the options of worktree.Add other than
+// Src, Path, and Branch. If the worktree is there already, it is used as
+// it is.
+func ensureWorktree(repo, branch, prefix string, add worktree.AddOptions, out io.Writer) (work, error) {
+	leaf := worktree.Leaf(branch, prefix)
+	if leaf == "" {
+		return work{}, fmt.Errorf("branch %q has no usable characters for a directory", branch)
+	}
+	wtRoot := filepath.Join(filepath.Dir(repo), worktree.Dir)
+	name := filepath.Base(repo)
+	w := work{
+		Branch: branch,
+		Path:   filepath.Join(wtRoot, name, leaf),
+		Slug:   name + "-" + leaf,
+	}
+	w.Session = worktree.SessionName(w.Slug)
+	if _, err := os.Stat(w.Path); err == nil {
+		fmt.Fprintf(out, "worktree: %s (there already)\n", w.Path)
+		return w, nil
+	}
+	// Slugs flatten two path segments, so two paths can have the same
+	// slug. Webdiff refuses that too.
+	others, _ := filepath.Glob(filepath.Join(wtRoot, "*", "*"))
+	for _, p := range others {
+		if filepath.Base(filepath.Dir(p))+"-"+filepath.Base(p) == w.Slug {
+			return work{}, fmt.Errorf("the worktree slug %s is taken by %s", w.Slug, p)
+		}
+	}
+	add.Src, add.Path, add.Branch = repo, w.Path, branch
+	if err := worktree.Add(add); err != nil {
+		return work{}, err
+	}
+	fmt.Fprintf(out, "worktree: %s\n", w.Path)
+	return w, nil
+}
+
+// branchWorktree makes the worktree for a topic or a branch name: a new
+// branch from the latest main of the remote, or the branch if it is
+// there already (local or on the remote).
+func branchWorktree(dir string, cfg WorkConfig, out io.Writer) (work, error) {
+	branch, err := WorkBranch(cfg.Name, cfg.Prefix)
+	if err != nil {
+		return work{}, err
+	}
+	repo, err := worktree.MainRepo(dir)
+	if err != nil {
+		return work{}, err
+	}
+	fmt.Fprintf(out, "branch:   %s\n", branch)
+	return ensureWorktree(repo, branch, cfg.Prefix, worktree.AddOptions{
+		FromMain: true,
+	}, out)
+}
+
+// Work starts work on cfg.Name. See WorkConfig.
+func Work(ctx context.Context, cfg WorkConfig) error {
+	dir, err := filepath.Abs(cfg.Dir)
+	if err != nil {
+		return err
+	}
+	out := cfg.Out
+	if out == nil {
+		out = io.Discard
+	}
+	wt, err := branchWorktree(dir, cfg, out)
+	if err != nil {
+		return err
+	}
+
+	rc := &rexClient{
+		bin: rexBin(),
+	}
+	clientID := cfg.Client
+	if clientID == "" {
+		clientID = blockOwner(ctx, rc, os.Getenv("REX_BLOCK"))
+	}
+	var app *appRef
+	if clientID != "" {
+		app = rc.newAppRef(ctx, clientID)
+	}
+
+	sessionID, err := findSession(ctx, rc, wt.Session)
+	if err != nil {
+		return err
+	}
+	if sessionID != "" {
+		fmt.Fprintf(out, "session:  %s (open already)\n", wt.Session)
+	} else {
+		sessionID, err = openWorkSession(ctx, rc, cfg, wt, clientID, app)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "session:  %s\n", wt.Session)
+	}
+	if app == nil {
+		fmt.Fprintf(out, "Not in a Rex app: open the session %s yourself.\n", wt.Session)
+		return nil
+	}
+	sc := &rexClient{
+		bin:     rc.bin,
+		session: sessionID,
+	}
+	err = sc.perform(ctx, app, "session.select", map[string]any{
+		"session_id": sessionID,
+	}, "")
+	if err != nil {
+		// Without Remote Control the app refuses.
+		fmt.Fprintf(out, "The app did not switch to the session (Remote Control is off?): %v\n", err)
+	}
+	return nil
+}
+
+// openWorkSession opens the Rex session of wt: the agent in the first
+// pane, and the diff in a pane beside it that does not take the focus.
+// It returns the ID of the session.
+func openWorkSession(ctx context.Context, rc *rexClient, cfg WorkConfig, wt work, clientID string, app *appRef) (string, error) {
+	agent := strings.TrimSpace(cfg.Agent)
+	if agent == "" {
+		agent = "pi"
+	}
+	agentName := strings.Fields(agent)[0]
+	// Webdiff knows the agent from the label of its block, and shows
+	// the window label as the row of the session (cmd/webdiff,
+	// sessionLabel). After the agent stops, a login shell stays in the
+	// pane.
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "bash"
+	}
+	var created struct {
+		SessionID      string `json:"session_id"`
+		InitialWindows []struct {
+			BlockIDs []string `json:"block_ids"`
+		} `json:"initial_windows"`
+	}
+	err := rc.call(ctx, "session.create", map[string]any{
+		"label": wt.Session,
+		"initial_windows": []any{
+			map[string]any{
+				"window_label": agentName + " · " + tildePath(wt.Path),
+				"layout": map[string]any{
+					"block": map[string]any{
+						"flavor": "com.superlogical.terminal.shell",
+						"label":  agentName,
+						"options": map[string]any{
+							"shell":   "none",
+							"command": []string{shell, "-lc", agent + "; exec " + shellQuote(shell) + " -l"},
+							"cwd":     wt.Path,
+						},
+					},
+				},
+			},
+		},
+	}, &created)
+	if err != nil {
+		return "", err
+	}
+	if len(created.InitialWindows) == 0 || len(created.InitialWindows[0].BlockIDs) == 0 {
+		return "", fmt.Errorf("rex: session.create returned no block")
+	}
+	agentBlock := created.InitialWindows[0].BlockIDs[0]
+
+	// The diff, as the wk_diff action opens it: the navigator for iOS,
+	// and the full-screen view for other apps.
+	argv := []string{cfg.Bin, "nav", "-background", "-agent", agentBlock}
+	if app != nil && app.platform != "" && app.platform != "ios" {
+		argv = []string{cfg.Bin, "diff", "-tui", "-agent", agentBlock}
+	}
+	if clientID != "" {
+		argv = append(argv, "-client", clientID)
+	}
+	sc := &rexClient{
+		bin:     rc.bin,
+		session: created.SessionID,
+		block:   agentBlock,
+	}
+	if _, err := sc.split(ctx, diffPaneLabel, wt.Path, argv, false, 0.5, false); err != nil {
+		return created.SessionID, fmt.Errorf("open the diff pane: %w", err)
+	}
+	return created.SessionID, nil
+}
+
+// diffPaneLabel is the label of the diff pane. The wk_diff action finds
+// the pane by it (cmd/wk/wk.lua).
+const diffPaneLabel = "wk-diff"
+
+// findSession returns the ID of the session with label, or "".
+func findSession(ctx context.Context, rc *rexClient, label string) (string, error) {
+	var reply struct {
+		Sessions []struct {
+			ID    string `json:"session_id"`
+			Label string `json:"label"`
+		} `json:"sessions"`
+	}
+	if err := rc.call(ctx, "session.list", struct{}{}, &reply); err != nil {
+		return "", err
+	}
+	for _, s := range reply.Sessions {
+		if s.Label == label {
+			return s.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// blockOwner returns the app that owns block: the app that the user last
+// typed into the pane from. It returns "" if it is not known.
+func blockOwner(ctx context.Context, rc *rexClient, block string) string {
+	if block == "" {
+		return ""
+	}
+	out, err := rc.run(ctx, "block", "inspect", block, "--json")
+	if err != nil {
+		return ""
+	}
+	var r struct {
+		Block struct {
+			Owner string `json:"owner"`
+		} `json:"block"`
+	}
+	if json.Unmarshal(out, &r) != nil {
+		return ""
+	}
+	return r.Block.Owner
+}
+
+// rexBin returns the rex binary, as newRexClient finds it.
+func rexBin() string {
+	if d := os.Getenv("REX_BIN_DIR"); d != "" {
+		return d + "/rex"
+	}
+	return "rex"
+}
+
+// tildePath returns p with the home directory as "~".
+func tildePath(p string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return p
+	}
+	if p == home {
+		return "~"
+	}
+	if rest, ok := strings.CutPrefix(p, home+string(filepath.Separator)); ok {
+		return "~/" + rest
+	}
+	return p
+}
+
+// shellQuote quotes s for a POSIX shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

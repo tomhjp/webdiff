@@ -14,7 +14,8 @@ Change it when a goal or a decision changes, and add a line to the
 
 Files:
 
-- `cmd/wk/main.go`: the CLI (`wk diff`, `wk diff-index`, `wk rex-lua`).
+- `cmd/wk/main.go`: the CLI (`wk <name>`, `wk diff`, `wk nav`,
+  `wk diff-index`, `wk rex-lua`).
 - `cmd/wk/wk.lua`: the Rex actions and the key mode (embedded in the
   binary; `wk rex-lua` prints it).
 - `internal/wkdiff/`: the viewer. `git.go` (scopes, private index),
@@ -26,6 +27,7 @@ Files:
 - `internal/wkdiff/nav.go`: the navigator (`wk nav`), for iOS.
 - `internal/wkdiff/comments.go`, `rex.go`: the comment store, and the
   `rex` CLI calls (paste into the agent).
+- `internal/wkdiff/work.go`: `wk <name>`, start work on a branch.
 - `docs/wk/dev/rexshot.sh`: a screenshot of `wk diff` as a real Rex
   terminal on this host shows it. `docs/wk/img/`: screenshots.
 
@@ -453,7 +455,7 @@ Most of webdiff's terminal page is in Rex already:
 | Working/done status | OSC 7501 (pi has it): tab dots, notifications |
 | Restart / stop | `/new` in pi; close the tab |
 | Open the diff | `wk_diff` action (this doc) |
-| New worktree, remove | `wk_wt_new`, `wk_wt_rm` actions, which call `wk wt new` and `wk wt rm` |
+| New worktree, remove | `wk <name>` ([below](#start-work-wk-name)); remove is planned (`wk wt rm`) |
 
 Facts about Rex Lua that the design uses:
 
@@ -476,12 +478,52 @@ Facts about Rex Lua that the design uses:
   CLI, take it with `session.own_block` and resize in the same connection
   (`docs/wk/dev/resize.lua`).
 
+## Start work (`wk <name>`)
+
+`wk <name>`, in a pane in a repo or a managed worktree, starts work on a
+branch, as **+ worktree** in webdiff does. For iOS now (it runs on the
+sandbox, and the app switches only with Remote Control):
+
+1. The branch: a topic (letters, digits, and dashes) gives
+   `tomhjp/<topic>` (`-prefix`). A name with a slash is the branch
+   itself. Other names are an error. A name that is a subcommand (`diff`,
+   `nav`) is the subcommand: write it as `tomhjp/diff`.
+2. The worktree: wk makes it with `internal/worktree`, the code that
+   webdiff's **+ worktree** uses, and does not need webdiff. It fetches
+   main, and makes a new branch from the latest `<remote>/main`, or checks
+   out the branch if it exists (local or on the remote).
+   The worktree is at `<root>/wt/<repo>/<leaf>`, where `<root>/<repo>` is
+   the main repo of the current directory, so `<root>` is webdiff's code
+   directory if the repo is directly in it. The web UI shows the worktree
+   after its next scan (up to 30 s). A worktree that exists is used as it
+   is.
+3. The session: a new Rex session with webdiff's name for agent session 1
+   (`<slug>-wd`), so webdiff shows it as the agent of the worktree and
+   kills it when it removes the worktree. The first pane runs the agent
+   (`-agent`, default `pi`) in a login shell, and a login shell stays after
+   the agent stops. Its block label is the agent name and its window label
+   is `<agent> · <dir>`, as webdiff makes them.
+4. The diff: a pane beside the agent, with the label `wk-diff` (so
+   `wk_diff` finds it), that does not take the focus: `wk nav -background`
+   for iOS, `wk diff -tui` for other apps.
+5. The switch: `client.perform` of `session.select` on the app that owns
+   the pane of wk (`-client` to choose another). Without Remote Control
+   the app refuses, and wk tells you the session to open.
+
+If the session is open already, wk only switches to it. wk does not give
+pi a session ID as webdiff does, so webdiff's history shows the session
+but cannot resume the conversation. Use `pi -c` or `/resume` in the
+worktree: pi keeps its sessions by directory.
+
+A Mac version is planned: it will run on the Mac (so it needs no Remote
+Control), and work somewhat differently.
+
 ## The wk CLI (planned)
 
 | Command | What |
 |---|---|
 | `wk diff [dir]` | The viewer (phase 1). |
-| `wk wt new <repo> <topic>` | Create the worktree `tomhjp/<topic>` with the webdiff agent API, open a Rex session in it, and start pi. |
+| `wk <name>` | Done: see [Start work](#start-work-wk-name). |
 | `wk wt rm [dir]` | Remove the worktree and its sessions (with `setsid`, because it kills the session that runs it). |
 | `wk serve` | Phase 2: the sandbox API (snapshot and git), if the sandbox service is too large. |
 | `wk sync <checkout>` | Phase 2, laptop: snapshot and fetch into the mirror. `wk diff --remote` calls it. |
@@ -496,7 +538,8 @@ Facts about Rex Lua that the design uses:
    with a local mirror, on the current sandbox service. Open it from a Mac
    action in a local session.
 3. **Phase 3, review.** Comments on lines, and send to the agent.
-4. **Phase 4, the CLI.** `wk wt new`, `wk wt rm`, and their actions.
+4. **Phase 4, the CLI.** `wk <name>` (done for iOS), `wk wt rm`, and
+   their actions.
 
 ## Open questions and things to test on the devices
 
@@ -661,3 +704,8 @@ To remove it from the sandbox: delete the last three lines of
 - 2026-12-20: Renamed robo to wk (the command, the package
   `internal/wkdiff`, the Lua module, the actions, the mode, and the state
   directories).
+- 2026-12-20: `wk <name>`: a managed worktree, a Rex session with the
+  agent and `wk nav -background`, and `session.select` in the app. The
+  first version got the worktree from the webdiff agent API. Then the
+  worktree code moved to `internal/worktree`, which webdiff and wk share,
+  so that wk does not need webdiff (and can run on the Mac later).
