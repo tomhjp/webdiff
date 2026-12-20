@@ -491,11 +491,18 @@ sandbox, and the app switches only with Remote Control):
      are an error. A name that is a subcommand (`diff`, `nav`, `context`)
      is the subcommand: write it as `tomhjp/diff`.
    - An issue or a pull request: `123`, `#123`, `owner/repo#123`, or a
-     GitHub URL. A number is of the repo of the current directory. For
-     another repo, wk uses the repo beside it (or in the current
-     directory) that has that GitHub remote, so `wk <url>` works from
-     `~/ai`. wk asks `gh` for a pull request and an issue at the same
-     time (about 0.2 s).
+     GitHub URL. wk asks `gh` for a pull request and an issue at the same
+     time (about 0.2 s). The local repo of a GitHub repo is the repo of
+     the current directory, or a repo beside it, in the current
+     directory, or in the code directory (`-root`, `$WK_ROOT`, default
+     `~/ai`) with that remote, so `wk <url>` works from anywhere.
+   - A number is of the repo of the current directory. If there is no
+     repo here (or it has no GitHub remote), or the repo does not have
+     the number, wk tries the fallback repos in order (`-repos`,
+     `$WK_REPOS`, default `tailscale/corp,tailscale/tailscale`). It asks
+     all of them at the same time, and takes the first in that order that
+     has the number.
+   - A topic or a branch with no repo here uses the first fallback repo.
    - A pull request: its branch, which tracks the branch of the remote.
      If the remote does not have the branch at the head of the pull
      request (a fork, or a deleted branch), it is `review/pr-<n>` from
@@ -760,3 +767,5 @@ To remove it from the sandbox: delete the last three lines of
   `wk context` prints it for an agent.
 - 2026-12-20: `agent-context/`: a pi extension and a Claude Code hook give
   the text of `wk context` to the agent when it starts.
+- 2026-12-20: A number with no repo here, or not in the repo here, comes
+  from the fallback repos: tailscale/corp, then tailscale/tailscale.

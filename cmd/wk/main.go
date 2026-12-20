@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -185,6 +186,8 @@ func workCmd(ctx context.Context, args []string) error {
 	agent := fs.String("agent", "pi", "the command of the agent in the first pane")
 	prefix := fs.String("prefix", "tomhjp/", "the prefix of the branch of a topic")
 	client := fs.String("client", "", "the Rex app to switch to the session (default: the app of this pane)")
+	repos := fs.String("repos", envOr("WK_REPOS", "tailscale/corp,tailscale/tailscale"), "the GitHub repos to use, in order, if there is no repo here, or it does not have the issue or pull request of a number ($WK_REPOS)")
+	root := fs.String("root", envOr("WK_ROOT", filepath.Join(home(), "ai")), "the code directory, where wk also looks for the repos ($WK_ROOT)")
 	var names []string
 	for {
 		fs.Parse(args)
@@ -201,15 +204,35 @@ func workCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var repoList []string
+	for _, r := range strings.Split(*repos, ",") {
+		if r = strings.TrimSpace(r); r != "" {
+			repoList = append(repoList, r)
+		}
+	}
 	return wkdiff.Work(ctx, wkdiff.WorkConfig{
 		Name:   names[0],
 		Dir:    ".",
 		Prefix: *prefix,
 		Agent:  *agent,
 		Client: *client,
+		Repos:  repoList,
+		Root:   *root,
 		Bin:    bin,
 		Out:    os.Stdout,
 	})
+}
+
+func envOr(name, def string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
+	}
+	return def
+}
+
+func home() string {
+	h, _ := os.UserHomeDir()
+	return h
 }
 
 // contextCmd prints the context of the branch of a checkout for an

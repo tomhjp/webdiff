@@ -45,6 +45,13 @@ type WorkConfig struct {
 	// Client is the Rex app to switch to the session. If it is "", it
 	// is the app that owns the pane of wk (REX_BLOCK).
 	Client string
+	// Repos are the GitHub repos ("owner/repo") to use, in order, if
+	// there is no repo here, or the repo here does not have the issue or
+	// pull request of a number.
+	Repos []string
+	// Root is the code directory, where wk also looks for the local repo
+	// of a GitHub repo.
+	Root string
 	// Bin is the wk binary that the diff pane runs.
 	Bin string
 	// Out gets the messages for the user.
@@ -126,7 +133,13 @@ func branchWorktree(dir string, cfg WorkConfig, out io.Writer) (work, error) {
 	}
 	repo, err := worktree.MainRepo(dir)
 	if err != nil {
-		return work{}, err
+		// No repo here: the first fallback repo.
+		_, repos := newRepoFinder(dir, cfg.Root).candidates(cfg.Repos)
+		if len(repos) == 0 {
+			return work{}, fmt.Errorf("%v, and no fallback repo (%s) is in the code directory", err, strings.Join(cfg.Repos, ", "))
+		}
+		repo = repos[0]
+		fmt.Fprintf(out, "repo:     %s (no repo here)\n", repo)
 	}
 	fmt.Fprintf(out, "branch:   %s\n", branch)
 	return ensureWorktree(repo, branch, cfg.Prefix, worktree.AddOptions{
@@ -143,13 +156,27 @@ func branchWorktree(dir string, cfg WorkConfig, out io.Writer) (work, error) {
 //     is one. Else a new branch from the latest main of the remote, with
 //     a name from the issue (see suggestTopic).
 func ghWorktree(ctx context.Context, dir string, ref ghRef, cfg WorkConfig, out io.Writer) (work, error) {
-	repo, err := repoFor(dir, &ref)
-	if err != nil {
-		return work{}, err
-	}
-	item, err := lookupGH(ctx, ref)
-	if err != nil {
-		return work{}, err
+	finder := newRepoFinder(dir, cfg.Root)
+	var (
+		repo string
+		item ghItem
+		err  error
+	)
+	if ref.Repo != "" {
+		if repo = finder.find(ref.Repo); repo == "" {
+			return work{}, fmt.Errorf("no repo in %s has the remote %s", strings.Join(finder.dirs, ", "), ref.Repo)
+		}
+		if item, err = lookupGH(ctx, ref); err != nil {
+			return work{}, err
+		}
+	} else {
+		// A number: the repo here, then the fallback repos.
+		ghs, repos := finder.candidates(cfg.Repos)
+		var i int
+		if i, item, err = lookupFirst(ctx, ref.Number, ghs); err != nil {
+			return work{}, err
+		}
+		ref.Repo, repo = ghs[i], repos[i]
 	}
 	kind := "issue"
 	if item.PR {

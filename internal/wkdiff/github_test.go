@@ -2,6 +2,8 @@ package wkdiff
 
 import (
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -121,5 +123,48 @@ func TestContext(t *testing.T) {
 	text = contextText("b", "tailscale/corp", "", "tailscale/corp#10", "T")
 	if !strings.Contains(text, "pull request tailscale/corp#10") || !strings.Contains(text, "gh pr view 10 -R tailscale/corp") {
 		t.Errorf("contextText of a pull request:\n%s", text)
+	}
+}
+
+func TestRepoFinder(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name, url string) string {
+		t.Helper()
+		p := filepath.Join(root, name)
+		for _, args := range [][]string{
+			{"init", "-q", "-b", "main", p},
+			{"-C", p, "remote", "add", "origin", url},
+		} {
+			if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+		}
+		return p
+	}
+	corp := mk("corp", "git://rogitproxy.corp.ts.net/tailscale/corp.git")
+	oss := mk("tailscale", "https://github.com/tailscale/tailscale.git")
+	other := mk("other", "git@github.com:someone/other.git")
+	fallback := []string{"tailscale/corp", "tailscale/tailscale", "tailscale/missing"}
+
+	// Not in a repo: the fallback repos that are in the code directory.
+	f := newRepoFinder(t.TempDir(), root)
+	ghs, repos := f.candidates(fallback)
+	if !slices.Equal(ghs, []string{"tailscale/corp", "tailscale/tailscale"}) || !slices.Equal(repos, []string{corp, oss}) {
+		t.Errorf("candidates outside a repo = %v, %v", ghs, repos)
+	}
+	// In a repo: that repo first.
+	f = newRepoFinder(other, "")
+	ghs, repos = f.candidates(fallback)
+	if !slices.Equal(ghs, []string{"someone/other", "tailscale/corp", "tailscale/tailscale"}) || !slices.Equal(repos, []string{other, corp, oss}) {
+		t.Errorf("candidates in a repo = %v, %v", ghs, repos)
+	}
+	// In a fallback repo: no repo twice.
+	f = newRepoFinder(oss, "")
+	ghs, _ = f.candidates(fallback)
+	if !slices.Equal(ghs, []string{"tailscale/tailscale", "tailscale/corp"}) {
+		t.Errorf("candidates in tailscale = %v", ghs)
+	}
+	if got := f.find("TailScale/Corp"); got != corp {
+		t.Errorf("find = %q, want %q", got, corp)
 	}
 }

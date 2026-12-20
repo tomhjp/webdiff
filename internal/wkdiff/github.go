@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -91,44 +92,82 @@ func githubRepo(repo string) string {
 	return m[1] + "/" + m[2]
 }
 
-// repoFor returns the main repo for ref, and sets ref.Repo. The repo of
-// dir is used if ref has no repo or the same repo. Else repoFor looks for
-// a repo with that GitHub repo beside the repo of dir (or in dir, if dir
-// is not in a checkout), such as ~/ai/corp for a URL of tailscale/corp.
-func repoFor(dir string, ref *ghRef) (string, error) {
-	root := dir
+// repoFinder finds the local main repo of a GitHub repo ("owner/repo"):
+// the repo of the current directory, or a repo beside it, in it, or in
+// the code directory, such as ~/ai/corp for tailscale/corp.
+type repoFinder struct {
+	here    string   // the main repo of the current directory, or ""
+	hereGH  string   // the GitHub repo of here, or ""
+	dirs    []string // the directories to look in, in order
+	scanned map[string]string
+}
+
+func newRepoFinder(dir, root string) *repoFinder {
+	f := &repoFinder{}
+	var dirs []string
 	if main, err := worktree.MainRepo(dir); err == nil {
-		gh := githubRepo(main)
-		if ref.Repo == "" {
-			if gh == "" {
-				return "", fmt.Errorf("%s has no GitHub remote for #%d", main, ref.Number)
+		f.here, f.hereGH = main, githubRepo(main)
+		dirs = append(dirs, filepath.Dir(main))
+	}
+	dirs = append(dirs, dir)
+	if root != "" {
+		dirs = append(dirs, root)
+	}
+	for _, d := range dirs {
+		if d, err := filepath.Abs(d); err == nil && !slices.Contains(f.dirs, d) {
+			f.dirs = append(f.dirs, d)
+		}
+	}
+	return f
+}
+
+// find returns the local main repo of gh, or "".
+func (f *repoFinder) find(gh string) string {
+	if f.hereGH != "" && strings.EqualFold(f.hereGH, gh) {
+		return f.here
+	}
+	if f.scanned == nil {
+		f.scanned = map[string]string{}
+		for _, d := range f.dirs {
+			entries, _ := os.ReadDir(d)
+			for _, e := range entries {
+				if !e.IsDir() || e.Name() == worktree.Dir || strings.HasPrefix(e.Name(), ".") {
+					continue
+				}
+				p := filepath.Join(d, e.Name())
+				if fi, err := os.Stat(filepath.Join(p, ".git")); err != nil || !fi.IsDir() {
+					continue
+				}
+				if r := strings.ToLower(githubRepo(p)); r != "" {
+					if _, ok := f.scanned[r]; !ok {
+						f.scanned[r] = p
+					}
+				}
 			}
-			ref.Repo = gh
 		}
-		if strings.EqualFold(gh, ref.Repo) {
-			return main, nil
-		}
-		root = filepath.Dir(main)
-	} else if ref.Repo == "" {
-		return "", fmt.Errorf("#%d: %v", ref.Number, err)
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return "", err
+	return f.scanned[strings.ToLower(gh)]
+}
+
+// candidates returns the GitHub repos to look for a number in, with
+// their local repos: the repo of the current directory, then fallback
+// (for example tailscale/corp, then tailscale/tailscale). A repo with no
+// local repo is left out.
+func (f *repoFinder) candidates(fallback []string) (ghs, repos []string) {
+	list := fallback
+	if f.hereGH != "" {
+		list = append([]string{f.hereGH}, fallback...)
 	}
-	for _, e := range entries {
-		p := filepath.Join(root, e.Name())
-		if !e.IsDir() || e.Name() == worktree.Dir || strings.HasPrefix(e.Name(), ".") {
+	for _, gh := range list {
+		if slices.ContainsFunc(ghs, func(s string) bool { return strings.EqualFold(s, gh) }) {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(p, ".git")); err != nil {
-			continue
-		}
-		if strings.EqualFold(githubRepo(p), ref.Repo) {
-			return p, nil
+		if repo := f.find(gh); repo != "" {
+			ghs = append(ghs, gh)
+			repos = append(repos, repo)
 		}
 	}
-	return "", fmt.Errorf("no repo in %s has the remote %s", root, ref.Repo)
+	return ghs, repos
 }
 
 // ghItem is an issue or a pull request, from gh.
@@ -191,7 +230,63 @@ func lookupGH(ctx context.Context, ref ghRef) (ghItem, error) {
 	if issue.err == nil {
 		return issue.item, nil
 	}
+	if notFound(pr.err) && notFound(issue.err) {
+		return ghItem{}, errNotFound
+	}
 	return ghItem{}, errors.Join(pr.err, issue.err)
+}
+
+// errNotFound is the error of lookupGH if the repo has no issue or pull
+// request with the number.
+var errNotFound = errors.New("not found")
+
+// notFound reports whether err from gh says that there is no such issue
+// or pull request. The gh of maintner says "not found" or "is an issue,
+// not a pull request"; the gh of GitHub says "Could not resolve".
+func notFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	return strings.Contains(s, "not found") || strings.Contains(s, "Could not resolve") || strings.Contains(s, "is an issue, not a pull request")
+}
+
+// lookupFirst looks for number in the repos at the same time, and
+// returns the first repo in the list that has it, as an issue or a pull
+// request.
+func lookupFirst(ctx context.Context, number int, repos []string) (int, ghItem, error) {
+	type result struct {
+		item ghItem
+		err  error
+	}
+	results := make([]chan result, len(repos))
+	for i, r := range repos {
+		results[i] = make(chan result, 1)
+		go func() {
+			item, err := lookupGH(ctx, ghRef{
+				Repo:   r,
+				Number: number,
+			})
+			results[i] <- result{item, err}
+		}()
+	}
+	var errs []error
+	for i, r := range repos {
+		res := <-results[i]
+		if res.err == nil {
+			return i, res.item, nil
+		}
+		if !errors.Is(res.err, errNotFound) {
+			errs = append(errs, fmt.Errorf("%s: %w", r, res.err))
+		}
+	}
+	if len(repos) == 0 {
+		return 0, ghItem{}, fmt.Errorf("#%d: no repo to look in (no GitHub repo here, and no fallback repo in the code directory)", number)
+	}
+	if len(errs) > 0 {
+		return 0, ghItem{}, fmt.Errorf("#%d: %w", number, errors.Join(errs...))
+	}
+	return 0, ghItem{}, fmt.Errorf("#%d is not an issue or a pull request in %s", number, strings.Join(repos, " or "))
 }
 
 // prBranch returns the branch for the worktree of a pull request, after
