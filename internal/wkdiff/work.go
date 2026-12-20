@@ -1,6 +1,7 @@
 package wkdiff
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,12 +10,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/tomhjp/webdiff/internal/worktree"
 )
 
-// This file is "wk <name>": it starts work on a branch. It makes a
+// This file is "wk <name>": it starts work on a branch (github.go has
+// the part for an issue or a pull request). It makes a
 // managed worktree for the branch as webdiff does (internal/worktree),
 // opens a Rex session in it with the agent in the first pane and the diff
 // beside it, and asks the app to show the session. It does not need
@@ -26,8 +29,10 @@ import (
 
 // WorkConfig is the config of Work.
 type WorkConfig struct {
-	// Name is what to work on: a topic (letters, digits, and dashes),
-	// which is the branch Prefix+Name, or a branch name with a slash.
+	// Name is what to work on: an issue or a pull request (a number,
+	// owner/repo#number, or a URL), a topic (letters, digits, and
+	// dashes), which is the branch Prefix+Name, or a branch name with a
+	// slash.
 	Name string
 	// Dir is a directory in the repo or managed worktree to start from.
 	Dir string
@@ -129,6 +134,112 @@ func branchWorktree(dir string, cfg WorkConfig, out io.Writer) (work, error) {
 	}, out)
 }
 
+// ghWorktree makes the worktree for an issue or a pull request, and
+// records it in the context of the branch (see Context).
+//
+//   - A pull request: its branch, or review/pr-<n> for a pull request
+//     from a fork (see prBranch).
+//   - An issue: the branch that has the issue in its context, if there
+//     is one. Else a new branch from the latest main of the remote, with
+//     a name from the issue (see suggestTopic).
+func ghWorktree(ctx context.Context, dir string, ref ghRef, cfg WorkConfig, out io.Writer) (work, error) {
+	repo, err := repoFor(dir, &ref)
+	if err != nil {
+		return work{}, err
+	}
+	item, err := lookupGH(ctx, ref)
+	if err != nil {
+		return work{}, err
+	}
+	kind := "issue"
+	if item.PR {
+		kind = "pull request"
+	}
+	fmt.Fprintf(out, "%s %s: %s (%s)\n", kind, ref, item.Title, strings.ToLower(item.State))
+
+	var (
+		branch string
+		add    worktree.AddOptions
+		key    string // the context key of ref
+	)
+	if item.PR {
+		key = cfgPR
+		remote, err := worktree.Fetch(repo, worktree.FetchOptions{
+			Branch: item.Head,
+			PR:     ref.Number,
+		})
+		if err != nil {
+			return work{}, err
+		}
+		var fromPR bool
+		branch, fromPR = prBranch(repo, remote, ref.Number, item.Head)
+		add.Fetched = true
+		if fromPR {
+			add.PR = ref.Number
+			fmt.Fprintf(out, "branch:   %s (the head of the pull request; its branch %s is not in %s)\n", branch, item.Head, remote)
+		} else {
+			fmt.Fprintf(out, "branch:   %s\n", branch)
+		}
+	} else if branch = branchForIssue(repo, ref); branch != "" {
+		key = cfgIssue
+		add.FromMain = true
+		fmt.Fprintf(out, "branch:   %s (for this issue already)\n", branch)
+	} else {
+		key = cfgIssue
+		// Fetch main while the model makes the name.
+		fetched := make(chan error, 1)
+		go func() {
+			_, err := worktree.Fetch(repo, worktree.FetchOptions{})
+			fetched <- err
+		}()
+		topic, how := suggestTopic(ctx, item.Title, item.Body)
+		if topic == "" {
+			topic = "issue-" + strconv.Itoa(ref.Number)
+			how = "from the number"
+		}
+		branch = freeBranch(repo, cfg.Prefix, topic)
+		fmt.Fprintf(out, "branch:   %s (new, %s)\n", branch, how)
+		if err := <-fetched; err != nil {
+			return work{}, err
+		}
+		add.FromMain, add.Fetched = true, true
+	}
+	w, err := ensureWorktree(repo, branch, cfg.Prefix, add, out)
+	if err != nil {
+		return work{}, err
+	}
+	if err := setBranchConfig(repo, branch, key, ref.String()); err != nil {
+		return work{}, err
+	}
+	if item.Title != "" {
+		if err := setBranchConfig(repo, branch, cfgTitle, item.Title); err != nil {
+			return work{}, err
+		}
+	}
+	return w, nil
+}
+
+// freeBranch returns prefix+topic, or with "-2", "-3", ... after it if a
+// branch or a worktree directory has that name.
+func freeBranch(repo, prefix, topic string) string {
+	taken := func(branch string) bool {
+		if exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil {
+			return true
+		}
+		out, _ := exec.Command("git", "-C", repo, "for-each-ref", "--count=1", "refs/remotes/*/"+branch).Output()
+		if len(bytes.TrimSpace(out)) > 0 {
+			return true
+		}
+		_, err := os.Stat(filepath.Join(filepath.Dir(repo), worktree.Dir, filepath.Base(repo), worktree.Leaf(branch, prefix)))
+		return err == nil
+	}
+	branch := prefix + topic
+	for i := 2; taken(branch); i++ {
+		branch = prefix + topic + "-" + strconv.Itoa(i)
+	}
+	return branch
+}
+
 // Work starts work on cfg.Name. See WorkConfig.
 func Work(ctx context.Context, cfg WorkConfig) error {
 	dir, err := filepath.Abs(cfg.Dir)
@@ -139,7 +250,12 @@ func Work(ctx context.Context, cfg WorkConfig) error {
 	if out == nil {
 		out = io.Discard
 	}
-	wt, err := branchWorktree(dir, cfg, out)
+	var wt work
+	if ref, ok := parseGHRef(cfg.Name); ok {
+		wt, err = ghWorktree(ctx, dir, ref, cfg, out)
+	} else {
+		wt, err = branchWorktree(dir, cfg, out)
+	}
 	if err != nil {
 		return err
 	}

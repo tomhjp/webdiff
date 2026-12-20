@@ -14,8 +14,8 @@ Change it when a goal or a decision changes, and add a line to the
 
 Files:
 
-- `cmd/wk/main.go`: the CLI (`wk <name>`, `wk diff`, `wk nav`,
-  `wk diff-index`, `wk rex-lua`).
+- `cmd/wk/main.go`: the CLI (`wk <name>`, `wk context`, `wk diff`,
+  `wk nav`, `wk diff-index`, `wk rex-lua`).
 - `cmd/wk/wk.lua`: the Rex actions and the key mode (embedded in the
   binary; `wk rex-lua` prints it).
 - `internal/wkdiff/`: the viewer. `git.go` (scopes, private index),
@@ -27,7 +27,8 @@ Files:
 - `internal/wkdiff/nav.go`: the navigator (`wk nav`), for iOS.
 - `internal/wkdiff/comments.go`, `rex.go`: the comment store, and the
   `rex` CLI calls (paste into the agent).
-- `internal/wkdiff/work.go`: `wk <name>`, start work on a branch.
+- `internal/wkdiff/work.go`, `github.go`: `wk <name>`, start work on a
+  branch, an issue, or a pull request, and `wk context`.
 - `docs/wk/dev/rexshot.sh`: a screenshot of `wk diff` as a real Rex
   terminal on this host shows it. `docs/wk/img/`: screenshots.
 
@@ -484,15 +485,36 @@ Facts about Rex Lua that the design uses:
 branch, as **+ worktree** in webdiff does. For iOS now (it runs on the
 sandbox, and the app switches only with Remote Control):
 
-1. The branch: a topic (letters, digits, and dashes) gives
-   `tomhjp/<topic>` (`-prefix`). A name with a slash is the branch
-   itself. Other names are an error. A name that is a subcommand (`diff`,
-   `nav`) is the subcommand: write it as `tomhjp/diff`.
+1. The branch:
+   - A topic (letters, digits, and dashes) gives `tomhjp/<topic>`
+     (`-prefix`). A name with a slash is the branch itself. Other names
+     are an error. A name that is a subcommand (`diff`, `nav`, `context`)
+     is the subcommand: write it as `tomhjp/diff`.
+   - An issue or a pull request: `123`, `#123`, `owner/repo#123`, or a
+     GitHub URL. A number is of the repo of the current directory. For
+     another repo, wk uses the repo beside it (or in the current
+     directory) that has that GitHub remote, so `wk <url>` works from
+     `~/ai`. wk asks `gh` for a pull request and an issue at the same
+     time (about 0.2 s).
+   - A pull request: its branch, which tracks the branch of the remote.
+     If the remote does not have the branch at the head of the pull
+     request (a fork, or a deleted branch), it is `review/pr-<n>` from
+     `refs/pull/<n>/head`, as webdiff makes it.
+   - An issue: the branch that has the issue in its context, if there is
+     one (so a second `wk <issue>` goes back to it). Else a new branch
+     `tomhjp/<topic>`, with a topic from a small model (Claude Haiku on
+     Aperture, a direct Messages API call: about 0.4 s; `WK_LLM_URL`,
+     `WK_LLM_MODEL`). The model gets the title and the start of the
+     description, and only gives the name. If it fails or takes more
+     than 4 s, the topic comes from the title. The fetch of main runs at
+     the same time. A taken name gets `-2`.
+   - wk records the issue or the pull request in the context of the
+     branch, and the agent gets it (see [Branch context](#branch-context)).
 2. The worktree: wk makes it with `internal/worktree`, the code that
    webdiff's **+ worktree** uses, and does not need webdiff. It fetches
-   main and the branch in one git fetch, and makes a new branch from the
-   latest `<remote>/main`, or checks out the branch if it exists (local or
-   on the remote).
+   main and the branch (or the pull request) in one git fetch, and makes a
+   new branch from the latest `<remote>/main`, or checks out the branch if
+   it exists (local or on the remote).
    The worktree is at `<root>/wt/<repo>/<leaf>`, where `<root>/<repo>` is
    the main repo of the current directory, so `<root>` is webdiff's code
    directory if the repo is directly in it. The web UI shows the worktree
@@ -518,6 +540,20 @@ worktree: pi keeps its sessions by directory.
 
 A Mac version is planned: it will run on the Mac (so it needs no Remote
 Control), and work somewhat differently.
+
+Times on the sandbox (corp, from the command to the session): a new
+branch for an issue 2.6 s, a pull request 2.4 s, the same issue again
+0.3 s. Most of it is the git fetch from rogitproxy (about 1.2 s).
+
+### Branch context
+
+The issue or the pull request of a branch is in the git config of the
+repo: `branch.<name>.wk-issue`, `wk-pr`, and `wk-title`. Git does not
+track it and needs no ignore rule, it is there for each worktree of the
+branch, and `git branch -D` removes it. `wk context` prints a text for the
+agent: the issue, its title and URL, how to refer to it in commit
+messages ("Updates #123", "Fixes #123", or `owner/repo#123` for an issue
+of another repo), and the `gh` command to read it.
 
 ## The wk CLI (planned)
 
@@ -713,3 +749,8 @@ To remove it from the sandbox: delete the last three lines of
 - 2026-12-20: `internal/worktree` fetches main, the branch, and the pull
   request in one git fetch (webdiff too): one round trip to rogitproxy
   (about 1.2 s), not two.
+- 2026-12-20: `wk <issue or pull request>`: a number, `owner/repo#n`, or a
+  URL. A pull request uses its branch (or `review/pr-<n>`). An issue gets
+  a branch name from Claude Haiku (0.4 s), with the title as the fallback.
+  The issue or the pull request is in the git config of the branch, and
+  `wk context` prints it for an agent.

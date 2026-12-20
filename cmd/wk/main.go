@@ -2,6 +2,7 @@
 // (docs/wk/README.md).
 //
 //	wk [flags] name              start work on a branch (see workCmd)
+//	wk context [dir]             print the issue and pull request of the branch, for an agent
 //	wk diff [flags] [dir]        the diff viewer
 //	wk nav [flags] [dir]         the navigator of the changes (iOS)
 //	wk diff-index [flags] block  print the row index of a viewer
@@ -30,7 +31,9 @@ var wkLua string
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   wk [flags] name              start work on a branch: a worktree, and a Rex session with the agent and the diff
-                               (name: a topic, for the branch tomhjp/<topic>, or a branch with a slash)
+                               name: an issue or a pull request (123, owner/repo#123, or a URL),
+                               a topic (the branch tomhjp/<topic>), or a branch with a slash
+  wk context [dir]             print the issue and the pull request of the branch, for an agent
   wk diff [flags] [dir]        show the diff of a checkout in the terminal
   wk nav [flags] [dir]         the changes of the branch: commits and files, with a pane for a file
   wk diff-index [flags] block  print the row index of the viewer in a Rex block
@@ -55,6 +58,8 @@ func main() {
 		err = diffIndexCmd(os.Args[2:])
 	case "rex-lua":
 		fmt.Print(wkLua)
+	case "context":
+		err = contextCmd(os.Args[2:])
 	case "help", "-h", "-help", "--help":
 		usage()
 	default:
@@ -165,15 +170,15 @@ func navCmd(ctx context.Context, args []string) error {
 }
 
 // workCmd starts work on a branch, as the "+ worktree" of webdiff does.
-// The name is a topic (letters, digits, and dashes) for the branch
-// <prefix><topic>, or a branch name with a slash. wk makes the managed
-// worktree of the branch as webdiff does, from the repo of the current
-// directory: a new branch from the latest main of the remote, or the
-// branch if it is there already (local or on the remote). It does not
-// need webdiff. Then wk opens a Rex session in the worktree, with the
-// agent in the first pane and the diff in a pane beside it, and asks the
-// app to show the session (with Remote Control). Flags can come before or
-// after the name.
+// The name is an issue or a pull request (see wkdiff.Work), a topic
+// (letters, digits, and dashes) for the branch <prefix><topic>, or a
+// branch name with a slash. wk makes the managed worktree of the branch
+// as webdiff does, from the repo of the current directory: a new branch
+// from the latest main of the remote, or the branch if it is there
+// already (local or on the remote). It does not need webdiff. Then wk
+// opens a Rex session in the worktree, with the agent in the first pane
+// and the diff in a pane beside it, and asks the app to show the session
+// (with Remote Control). Flags can come before or after the name.
 func workCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("wk", flag.ExitOnError)
 	fs.Usage = usage
@@ -205,6 +210,21 @@ func workCmd(ctx context.Context, args []string) error {
 		Bin:    bin,
 		Out:    os.Stdout,
 	})
+}
+
+// contextCmd prints the context of the branch of a checkout for an
+// agent (wkdiff.Context), or nothing.
+func contextCmd(args []string) error {
+	dir := "."
+	if len(args) > 0 {
+		dir = args[0]
+	}
+	text, err := wkdiff.Context(dir)
+	if err != nil {
+		return err
+	}
+	fmt.Print(text)
+	return nil
 }
 
 // defaultLog returns a logger to wk.log beside the index files
