@@ -553,7 +553,11 @@ track it and needs no ignore rule, it is there for each worktree of the
 branch, and `git branch -D` removes it. `wk context` prints a text for the
 agent: the issue, its title and URL, how to refer to it in commit
 messages ("Updates #123", "Fixes #123", or `owner/repo#123` for an issue
-of another repo), and the `gh` command to read it.
+of another repo), and the `gh` command to read it. The pi extension and
+the Claude Code hook in `agent-context/` give the text to the agent when
+it starts (pi: before each run, in a `<branch_context>` section of the
+system prompt). Tested: pi and Claude Code in a new worktree for an
+issue both said which issue it was, and the trailer.
 
 ## The wk CLI (planned)
 
@@ -754,3 +758,5 @@ To remove it from the sandbox: delete the last three lines of
   a branch name from Claude Haiku (0.4 s), with the title as the fallback.
   The issue or the pull request is in the git config of the branch, and
   `wk context` prints it for an agent.
+- 2026-12-20: `agent-context/`: a pi extension and a Claude Code hook give
+  the text of `wk context` to the agent when it starts.

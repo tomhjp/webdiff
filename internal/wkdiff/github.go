@@ -352,7 +352,8 @@ func topicFrom(text string) string {
 //	branch.<name>.wk-pr     owner/repo#456
 //	branch.<name>.wk-title  the title of the issue or the pull request
 //
-// "wk context" prints it for an agent (see contextText).
+// "wk context" prints it for an agent (see contextText). The pi extension
+// and the Claude Code hook in agent-context/ run it when an agent starts.
 const (
 	cfgIssue = "wk-issue"
 	cfgPR    = "wk-pr"

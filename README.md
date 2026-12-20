@@ -35,5 +35,6 @@ workstation in milestone 2. `deploy/install.sh` sets up both
 | `deploy/` | Install and redeploy `webdiff` and `wdd` on the sandbox |
 | `skills/` | The agent skill for review comments |
 | `agent-footer/` | The footer of pi and the status line of Claude Code: git stats, cost, context, model ([README](agent-footer/README.md)) |
+| `agent-context/` | Gives pi and Claude Code the issue or pull request of the branch, from `wk context` ([README](agent-context/README.md)) |
 | `cmd/wk/`, `internal/wkdiff/` | `wk`: diff viewers in the terminal (full-screen on the Mac, Rex scrollback on iOS) and Rex Lua actions ([docs/wk](docs/wk/README.md)) |
 | `docs/` | The docs ([index](docs/README.md)) |

@@ -213,7 +213,8 @@ func workCmd(ctx context.Context, args []string) error {
 }
 
 // contextCmd prints the context of the branch of a checkout for an
-// agent (wkdiff.Context), or nothing.
+// agent (wkdiff.Context), or nothing. The pi extension and the Claude
+// Code hook in agent-context/ run it.
 func contextCmd(args []string) error {
 	dir := "."
 	if len(args) > 0 {
