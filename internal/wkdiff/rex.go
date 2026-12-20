@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"bytes"
@@ -174,7 +174,7 @@ func (c *rexClient) closeBlock(ctx context.Context, id string) error {
 	}, nil)
 }
 
-// This part needs Remote Control in the app (docs/robo/README.md, Remote
+// This part needs Remote Control in the app (docs/wk/README.md, Remote
 // Control): a program asks the app to do one of its own actions. Each
 // call fails with "refused" when Remote Control is off, and callers
 // ignore that.

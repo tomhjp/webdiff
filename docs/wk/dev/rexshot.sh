@@ -1,23 +1,23 @@
 #!/bin/bash
-# rexshot.sh: a screenshot of robo diff as a real Rex terminal shows it.
+# rexshot.sh: a screenshot of wk diff as a real Rex terminal shows it.
 #
-# usage: rexshot.sh COLS ROWS DIR OUT.png [robo diff flags...]
+# usage: rexshot.sh COLS ROWS DIR OUT.png [wk diff flags...]
 #
-# It runs robo diff in a new Rex session on this host, sets the terminal
+# It runs wk diff in a new Rex session on this host, sets the terminal
 # size, reads the screen and scrollback as Rex's own HTML (the format
 # method of the terminal block), and takes a screenshot of the top with
 # a headless Chromium. Environment:
-#   ROBO       the robo binary (default: robo on PATH)
+#   WK       the wk binary (default: wk on PATH)
 #   SHOT_H     the height of the screenshot in pixels (default 900)
-#   SHOT_KEYS  keys to type into robo diff before the screenshot
+#   SHOT_KEYS  keys to type into wk diff before the screenshot
 #   SHOT_KEEP  keep the session (its IDs are in /tmp/rexshot.ids)
 #   CHROME     a headless Chromium (default: the Playwright one)
 set -e
 cols=$1 rows=$2 dir=$3 out=$4; shift 4
 here=$(cd "$(dirname "$0")" && pwd)
-robo=${ROBO:-robo}
+wk=${WK:-wk}
 chrome=${CHROME:-$(ls -d ~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell | tail -1)}
-json=$(rex new "robo-shot-$$" --cwd "$dir" --json -- "$robo" diff -log /tmp/robo.log "$@")
+json=$(rex new "wk-shot-$$" --cwd "$dir" --json -- "$wk" diff -log /tmp/wk.log "$@")
 S=$(echo "$json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["session_id"])')
 B=$(echo "$json" | python3 -c 'import json,sys;print(json.load(sys.stdin)["initial_windows"][0]["block_ids"][0])')
 sleep 0.5

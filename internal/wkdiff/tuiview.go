@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// This file is the full-screen view of robo diff (-tui). Unlike the
+// This file is the full-screen view of wk diff (-tui). Unlike the
 // scrollback view, it draws and scrolls the diff itself, so it can keep a
 // heading row on the screen, take taps on any row, and keep its place
 // when it renders again. The cost: it scrolls by whole rows, and over

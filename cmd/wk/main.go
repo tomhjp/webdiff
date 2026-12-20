@@ -1,10 +1,10 @@
-// Command robo is the CLI of robo, webdiff for Rex only
-// (docs/robo/README.md).
+// Command wk is the CLI of wk, webdiff for Rex only
+// (docs/wk/README.md).
 //
-//	robo diff [flags] [dir]      the diff viewer
-//	robo nav [flags] [dir]       the navigator of the changes (iOS)
-//	robo diff-index [flags] block  print the row index of a viewer
-//	robo rex-lua                 print the Rex Lua config
+//	wk diff [flags] [dir]        the diff viewer
+//	wk nav [flags] [dir]         the navigator of the changes (iOS)
+//	wk diff-index [flags] block  print the row index of a viewer
+//	wk rex-lua                   print the Rex Lua config
 package main
 
 import (
@@ -20,18 +20,18 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/tomhjp/webdiff/internal/robodiff"
+	"github.com/tomhjp/webdiff/internal/wkdiff"
 )
 
-//go:embed robo.lua
-var roboLua string
+//go:embed wk.lua
+var wkLua string
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  robo diff [flags] [dir]        show the diff of a checkout in the terminal
-  robo nav [flags] [dir]         the changes of the branch: commits and files, with a pane for a file
-  robo diff-index [flags] block  print the row index of the viewer in a Rex block
-  robo rex-lua                   print the Rex Lua config (save it as ~/.config/rex/robo.lua)
+  wk diff [flags] [dir]        show the diff of a checkout in the terminal
+  wk nav [flags] [dir]         the changes of the branch: commits and files, with a pane for a file
+  wk diff-index [flags] block  print the row index of the viewer in a Rex block
+  wk rex-lua                   print the Rex Lua config (save it as ~/.config/rex/wk.lua)
 `)
 	os.Exit(2)
 }
@@ -51,12 +51,12 @@ func main() {
 	case "diff-index":
 		err = diffIndexCmd(os.Args[2:])
 	case "rex-lua":
-		fmt.Print(roboLua)
+		fmt.Print(wkLua)
 	default:
 		usage()
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "robo:", err)
+		fmt.Fprintln(os.Stderr, "wk:", err)
 		os.Exit(1)
 	}
 }
@@ -77,11 +77,11 @@ func diffCmd(ctx context.Context, args []string) error {
 	file := fs.String("file", "", "show only this file")
 	oldFile := fs.String("old-file", "", "the old name of -file, for a rename")
 	focus := fs.String("focus", "", "show the whole diff, from the heading of this file")
-	client := fs.String("client", "", "the Rex app that opened the view: with Remote Control, robo scrolls it to the top")
+	client := fs.String("client", "", "the Rex app that opened the view: with Remote Control, wk scrolls it to the top")
 	wheel := fs.Int("wheel", 1, "rows for one wheel step, with -tui")
 	fs.Parse(args)
 
-	sc, err := robodiff.ParseScope(*scope)
+	sc, err := wkdiff.ParseScope(*scope)
 	if err != nil {
 		return err
 	}
@@ -100,7 +100,7 @@ func diffCmd(ctx context.Context, args []string) error {
 	} else if *client != "" {
 		logger = defaultLog("diff")
 	}
-	return robodiff.View(ctx, robodiff.Config{
+	return wkdiff.View(ctx, wkdiff.Config{
 		Dir:      dir,
 		Scope:    sc,
 		Base:     *base,
@@ -127,9 +127,9 @@ func diffIndexCmd(args []string) error {
 	timeout := fs.Duration("timeout", 5*time.Second, "how long to wait")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: robo diff-index [flags] block")
+		return fmt.Errorf("usage: wk diff-index [flags] block")
 	}
-	b, err := robodiff.ReadIndex(fs.Arg(0), *after, *timeout)
+	b, err := wkdiff.ReadIndex(fs.Arg(0), *after, *timeout)
 	if err != nil {
 		return err
 	}
@@ -141,14 +141,14 @@ func navCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("nav", flag.ExitOnError)
 	base := fs.String("base", "", "the base branch (default: the default branch)")
 	agent := fs.String("agent", "", "Rex block of the agent that gets the comments")
-	client := fs.String("client", "", "the Rex app that opened the navigator: with Remote Control, robo shows the panes it opens")
+	client := fs.String("client", "", "the Rex app that opened the navigator: with Remote Control, wk shows the panes it opens")
 	fs.Parse(args)
 	dir := "."
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
 	}
 	logger := defaultLog("nav")
-	return robodiff.Nav(ctx, robodiff.NavConfig{
+	return wkdiff.Nav(ctx, wkdiff.NavConfig{
 		Dir:    dir,
 		Base:   *base,
 		Agent:  *agent,
@@ -157,10 +157,10 @@ func navCmd(ctx context.Context, args []string) error {
 	})
 }
 
-// defaultLog returns a logger to robo.log beside the index files
-// ($XDG_RUNTIME_DIR/robo), for the panes that robo opens.
+// defaultLog returns a logger to wk.log beside the index files
+// ($XDG_RUNTIME_DIR/wk), for the panes that wk opens.
 func defaultLog(prefix string) *log.Logger {
-	p := filepath.Join(filepath.Dir(robodiff.IndexPath("x")), "robo.log")
+	p := filepath.Join(filepath.Dir(wkdiff.IndexPath("x")), "wk.log")
 	os.MkdirAll(filepath.Dir(p), 0o700)
 	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

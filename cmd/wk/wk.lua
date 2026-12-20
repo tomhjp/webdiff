@@ -1,25 +1,25 @@
--- robo: Rex actions and keys for the robo diff viewer (docs/robo/README.md
+-- wk: Rex actions and keys for the wk diff viewer (docs/wk/README.md
 -- in the webdiff repo). Install:
 --
---   robo rex-lua > ~/.config/rex/robo.lua
---   echo 'require("robo").setup{}' >> ~/.config/rex/init.lua
+--   wk rex-lua > ~/.config/rex/wk.lua
+--   echo 'require("wk").setup{}' >> ~/.config/rex/init.lua
 --   rex config reload
 --
--- The robo binary must be on the PATH of the Rex server, or set
+-- The wk binary must be on the PATH of the Rex server, or set
 -- settings.bin.
 
 local M = {}
 
 local TERM = "com.superlogical.terminal"
-local LABEL = "robo-diff"
-local MODE = "robodiff"
+local LABEL = "wk-diff"
+local MODE = "wkdiff"
 
 local function must(res, err)
   if err ~= nil then error(err, 0) end
   return res
 end
 
--- run runs robo where this config is (the machine of the viewer) and
+-- run runs wk where this config is (the machine of the viewer) and
 -- returns its stdout.
 local function run(bin, argv)
   local cmd = { bin }
@@ -78,15 +78,15 @@ end
 
 function M.setup(settings)
   settings = settings or {}
-  local bin = settings.bin or "robo"
+  local bin = settings.bin or "wk"
   local key = settings.key
   if key == nil then key = "alt+cmd+d" end
 
   rex.action{
-    name = "robo_diff",
-    title = "robo: Open Diff",
+    name = "wk_diff",
+    title = "wk: Open Diff",
     description = "Show the diff of the checkout of this pane beside it",
-    category = "robo",
+    category = "wk",
     keywords = "diff review git changes",
     args = { placement = "string?", layout = "string?", mode = "string?" },
     run = function(ctx, args)
@@ -109,7 +109,7 @@ function M.setup(settings)
       if mode == "nav" then cmd = { bin, "nav", "-agent", ctx.block_id } end
       if mode == "tui" then table.insert(cmd, "-tui") end
       if ctx.client_id then
-        -- With Remote Control on in the app, robo shows the panes that
+        -- With Remote Control on in the app, wk shows the panes that
         -- it opens, and scrolls a new diff to the top.
         table.insert(cmd, "-client")
         table.insert(cmd, ctx.client_id)
@@ -150,13 +150,13 @@ function M.setup(settings)
   }
 
   rex.action{
-    name = "robo_diff_files",
-    title = "robo: Go to File in Diff",
-    category = "robo",
+    name = "wk_diff_files",
+    title = "wk: Go to File in Diff",
+    category = "wk",
     keywords = "diff file jump",
     run = function(ctx, args)
       local id = viewer_block()
-      if not id then error("no robo-diff pane in this session", 0) end
+      if not id then error("no wk-diff pane in this session", 0) end
       local idx = index(bin, id, 0)
       local items = {}
       for i, f in ipairs(idx.files or {}) do
@@ -181,12 +181,12 @@ function M.setup(settings)
   }
 
   rex.action{
-    name = "robo_diff_refresh",
-    title = "robo: Render Diff Again",
-    category = "robo",
+    name = "wk_diff_refresh",
+    title = "wk: Render Diff Again",
+    category = "wk",
     run = function(ctx, args)
       local id = viewer_block()
-      if not id then error("no robo-diff pane in this session", 0) end
+      if not id then error("no wk-diff pane in this session", 0) end
       local before = index(bin, id, 0).generation
       must(rex.block.call(TERM, "write", { block_id = id, data = args.key or "r" }))
       pcall(index, bin, id, before)
@@ -195,11 +195,11 @@ function M.setup(settings)
   }
 
   rex.action{
-    name = "robo_diff_close",
-    title = "robo: Close Diff",
-    category = "robo",
+    name = "wk_diff_close",
+    title = "wk: Close Diff",
+    category = "wk",
     run = function(ctx, args)
-      for _, label in ipairs({ "robo-file", LABEL }) do
+      for _, label in ipairs({ "wk-file", LABEL }) do
         local id = find_block(label)
         if id then rex.call("block.close", { block_id = id }) end
       end
@@ -208,8 +208,8 @@ function M.setup(settings)
   }
 
   -- The keys of the viewer. They are active only in the mode, which
-  -- robo_diff enters. Escape leaves it. Keys that the mode does not bind
-  -- go to robo diff (u/b/c scope, l layout).
+  -- wk_diff enters. Escape leaves it. Keys that the mode does not bind
+  -- go to wk diff (u/b/c scope, l layout).
   rex.mode(MODE, { exclusive = false })
   local function b(k, action, a) rex.bind(MODE .. "/" .. k, action, a) end
   b("j", "client.scroll.lines", { count = 1 })
@@ -228,14 +228,14 @@ function M.setup(settings)
   b("[", "client.prompt.previous")
   b("n", "client.prompt.next")
   b("shift+n", "client.prompt.previous")
-  b("f", "robo_diff_files")
-  b("r", "robo_diff_refresh")
-  b("u", "robo_diff_refresh", { key = "u" })
-  b("b", "robo_diff_refresh", { key = "b" })
-  b("c", "robo_diff_refresh", { key = "c" })
-  b("q", "robo_diff_close")
+  b("f", "wk_diff_files")
+  b("r", "wk_diff_refresh")
+  b("u", "wk_diff_refresh", { key = "u" })
+  b("b", "wk_diff_refresh", { key = "b" })
+  b("c", "wk_diff_refresh", { key = "c" })
+  b("q", "wk_diff_close")
 
-  if key then rex.bind(key, "robo_diff") end
+  if key then rex.bind(key, "wk_diff") end
 end
 
 return M

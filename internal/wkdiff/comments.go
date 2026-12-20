@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"crypto/rand"
@@ -33,7 +33,7 @@ func lineKey(path, side string, line int) string {
 }
 
 // commentStore keeps the comments of one checkout in a JSON file. Each
-// robo process reads the file again for each change, so the diff view,
+// wk process reads the file again for each change, so the diff view,
 // the comment box, and the comment view can change it at any time.
 type commentStore struct {
 	path string
@@ -46,7 +46,7 @@ func newCommentStore(repo *Repo) *commentStore {
 		dir = filepath.Join(home, ".local", "state")
 	}
 	return &commentStore{
-		path: filepath.Join(dir, "robo", "comments", repo.key+".json"),
+		path: filepath.Join(dir, "wk", "comments", repo.key+".json"),
 	}
 }
 

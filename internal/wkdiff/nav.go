@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"context"
@@ -11,11 +11,11 @@ import (
 	"time"
 )
 
-// This file is the navigator (robo nav): a full-screen view of the
+// This file is the navigator (wk nav): a full-screen view of the
 // changes of the branch, for iOS. It shows the size of the whole change,
 // one row for the uncommitted changes, and one row for each commit. A tap
 // on one shows its files. A tap on a file shows its diff in a split (the
-// file pane: robo diff -file, in the scrollback, which Rex scrolls on the
+// file pane: wk diff -file, in the scrollback, which Rex scrolls on the
 // phone). The file pane can switch to the full-screen view to comment.
 
 // NavConfig is the config of the navigator.
@@ -34,7 +34,7 @@ const (
 	navChanges = "changes"
 	navFiles   = "files"
 
-	filePaneLabel = "robo-file"
+	filePaneLabel = "wk-file"
 )
 
 // navSel is a change that the files view shows.
@@ -720,7 +720,7 @@ func (nv *navView) send(ctx context.Context) {
 	switch {
 	case len(cs) == 0:
 	case nv.rc == nil || nv.cfg.Agent == "":
-		nv.msg = "No agent pane: open robo from the agent's pane."
+		nv.msg = "No agent pane: open wk from the agent's pane."
 	default:
 		if err := nv.rc.paste(ctx, nv.cfg.Agent, formatReview(cs)); err != nil {
 			nv.msg = err.Error()

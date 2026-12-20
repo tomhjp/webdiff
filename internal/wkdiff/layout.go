@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"fmt"
@@ -50,7 +50,7 @@ type Meta struct {
 
 // Index tells which row has which file and hunk. Rows count from 0 at
 // the first row that the page prints. Lua actions read it
-// (docs/robo/README.md).
+// (docs/wk/README.md).
 type Index struct {
 	Generation int         `json:"generation"`
 	Width      int         `json:"width"`
@@ -615,7 +615,7 @@ func (p *page) hunkHeading(f *File, h *Hunk, mark bool) {
 	p.emit(mark, append(row, right...), nil)
 }
 
-// The styles of the gutter that robo makes, as delta's defaults.
+// The styles of the gutter that wk makes, as delta's defaults.
 var (
 	numStyleCtx = Style{FG: rgb(68, 68, 68)}
 	numStyleAdd = Style{FG: indexed(28)}

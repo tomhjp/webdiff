@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"fmt"

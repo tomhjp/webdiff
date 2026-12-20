@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"context"
@@ -157,7 +157,7 @@ func diffFilter(ctx context.Context, repo *Repo, env []string) string {
 		f = p + " --color-only"
 	}
 	if strings.Contains(f, "delta") {
-		// delta cuts lines longer than 512 bytes by default. robo
+		// delta cuts lines longer than 512 bytes by default. wk
 		// wraps them.
 		f += " --max-line-length 0"
 	}

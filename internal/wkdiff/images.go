@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ import (
 // in parts, uses half blocks ("▀" with the top pixel as the foreground and
 // the bottom pixel as the background).
 
-// maxImageBytes is the largest image that robo decodes.
+// maxImageBytes is the largest image that wk decodes.
 const maxImageBytes = 25 << 20
 
 // FileImage is one version of an image file.
@@ -98,7 +98,7 @@ func readImage(ctx context.Context, repo *Repo, rg *Range, rev, p, label string)
 	return fi
 }
 
-// maxKittyPixels is the most pixels on a side that robo sends.
+// maxKittyPixels is the most pixels on a side that wk sends.
 const maxKittyPixels = 2048
 
 // kittyData returns the image as base64 PNG: the file if it is a PNG of

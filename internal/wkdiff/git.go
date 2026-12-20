@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"bytes"
@@ -43,7 +43,7 @@ func ParseScope(s string) (Scope, error) {
 }
 
 // gitSafety are -c flags for each git command. The viewer can run on
-// objects from the sandbox (docs/robo/README.md, S2), so it uses no
+// objects from the sandbox (docs/wk/README.md, S2), so it uses no
 // external diff, textconv, or fsmonitor, and fixed prefixes.
 var gitSafety = []string{
 	"-c", "core.fsmonitor=false",
@@ -78,7 +78,7 @@ func OpenRepo(ctx context.Context, dir string) (*Repo, error) {
 	return &Repo{
 		Top:   top,
 		Name:  filepath.Base(top),
-		cache: gitindex.New(filepath.Join(cacheDir, "robo", "index")),
+		cache: gitindex.New(filepath.Join(cacheDir, "wk", "index")),
 		key:   hex.EncodeToString(sum[:8]),
 	}, nil
 }

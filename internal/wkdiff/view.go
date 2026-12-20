@@ -1,4 +1,4 @@
-package robodiff
+package wkdiff
 
 import (
 	"context"
@@ -479,7 +479,7 @@ func (v *viewer) draw() {
 		p := &page{
 			width: w,
 		}
-		for i, row := range wrapCells(text(" robo diff: "+msg, Style{FG: indexed(1)}), w, w-1) {
+		for i, row := range wrapCells(text(" wk diff: "+msg, Style{FG: indexed(1)}), w, w-1) {
 			if i > 0 {
 				row = append(text(" ", Style{}), row...)
 			}
@@ -625,9 +625,9 @@ func PaneStatePath(block string) string {
 func IndexPath(block string) string {
 	dir := os.Getenv("XDG_RUNTIME_DIR")
 	if dir != "" {
-		dir = filepath.Join(dir, "robo")
+		dir = filepath.Join(dir, "wk")
 	} else {
-		dir = filepath.Join(os.TempDir(), fmt.Sprintf("robo-%d", os.Getuid()))
+		dir = filepath.Join(os.TempDir(), fmt.Sprintf("wk-%d", os.Getuid()))
 	}
 	name := unsafeName.ReplaceAllString(block, "_")
 	if name == "" {
