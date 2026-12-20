@@ -12,6 +12,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -179,7 +180,8 @@ func navCmd(ctx context.Context, args []string) error {
 // already (local or on the remote). It does not need webdiff. Then wk
 // opens a Rex session in the worktree, with the agent in the first pane
 // and the diff in a pane beside it, and asks the app to show the session
-// (with Remote Control). Flags can come before or after the name.
+// (with Remote Control, unless -switch=false). Flags can come before or
+// after the name.
 func workCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("wk", flag.ExitOnError)
 	fs.Usage = usage
@@ -188,6 +190,8 @@ func workCmd(ctx context.Context, args []string) error {
 	client := fs.String("client", "", "the Rex app to switch to the session (default: the app of this pane)")
 	repos := fs.String("repos", envOr("WK_REPOS", "tailscale/corp,tailscale/tailscale"), "the GitHub repos to use, in order, if there is no repo here, or it does not have the issue or pull request of a number ($WK_REPOS)")
 	root := fs.String("root", envOr("WK_ROOT", filepath.Join(home(), "ai")), "the code directory, where wk also looks for the repos ($WK_ROOT)")
+	switchApp := fs.Bool("switch", true, "ask the app to show the session")
+	jsonOut := fs.Bool("json", false, "print the result as JSON (the messages go to stderr)")
 	var names []string
 	for {
 		fs.Parse(args)
@@ -204,13 +208,17 @@ func workCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	var out io.Writer = os.Stdout
+	if *jsonOut {
+		out = os.Stderr
+	}
 	var repoList []string
 	for _, r := range strings.Split(*repos, ",") {
 		if r = strings.TrimSpace(r); r != "" {
 			repoList = append(repoList, r)
 		}
 	}
-	return wkdiff.Work(ctx, wkdiff.WorkConfig{
+	res, err := wkdiff.Work(ctx, wkdiff.WorkConfig{
 		Name:   names[0],
 		Dir:    ".",
 		Prefix: *prefix,
@@ -218,9 +226,17 @@ func workCmd(ctx context.Context, args []string) error {
 		Client: *client,
 		Repos:  repoList,
 		Root:   *root,
+		Switch: *switchApp,
 		Bin:    bin,
-		Out:    os.Stdout,
+		Out:    out,
 	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return json.NewEncoder(os.Stdout).Encode(res)
+	}
+	return nil
 }
 
 func envOr(name, def string) string {

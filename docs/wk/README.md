@@ -538,7 +538,19 @@ sandbox, and the app switches only with Remote Control):
    for iOS, `wk diff -tui` for other apps.
 5. The switch: `client.perform` of `session.select` on the app that owns
    the pane of wk (`-client` to choose another). Without Remote Control
-   the app refuses, and wk tells you the session to open.
+   the app refuses, and wk tells you the session to open. The palette
+   action needs no Remote Control (below).
+
+**wk: Start Work…** (`wk_work`) in the command palette asks for the name
+(`rex.ui.input`), and runs `wk -json -switch=false -client <app> <name>`
+in the directory of the focused pane (or `~`). Then it switches the app to
+the session with `rex.client.queue("session.select")`, which works without
+Remote Control because a person ran the action. `name` and `agent` can be
+args of the action (`rex do wk_work name=123`). The server runs actions
+with a small PATH, so the action gives wk the directory of the wk binary
+(`go install` puts `gh` there too) and the PATH of a login shell, or
+`settings.path`. `settings.work_key` binds a key to it; there is no
+default key. `wk -json` prints `{branch, path, session, session_id}`.
 
 If the session is open already, wk only switches to it. wk does not give
 pi a session ID as webdiff does, so webdiff's history shows the session
@@ -675,9 +687,11 @@ On the sandbox (for iOS, or a Mac in a sandbox session):
 1. The binary is `~/go/bin/wk`, and the Lua is in `~/.config/rex`. To
    update them: `go install ./cmd/wk && wk rex-lua >
    ~/.config/rex/wk.lua && rex config reload`.
-2. In a pane of a checkout, run **wk: Open Diff** from the command
+2. Run **wk: Start Work…** from the command palette, and give a topic,
+   a branch, or an issue or a pull request (a number or a URL).
+3. In a pane of a checkout, run **wk: Open Diff** from the command
    palette (or alt+cmd+d with a keyboard). Or run `wk diff` in any pane.
-3. With smooth scrolling on (Settings › Terminal › Scrolling), scroll with
+4. With smooth scrolling on (Settings › Terminal › Scrolling), scroll with
    touch or the trackpad. With a keyboard, use the keys of the
    [mode](#the-diff-viewer-scrollback-rendering). **wk: Go to File in
    Diff** jumps to a file.
@@ -769,3 +783,6 @@ To remove it from the sandbox: delete the last three lines of
   the text of `wk context` to the agent when it starts.
 - 2026-12-20: A number with no repo here, or not in the repo here, comes
   from the fallback repos: tailscale/corp, then tailscale/tailscale.
+- 2026-12-20: **wk: Start Work…** in the command palette (`wk_work`): it
+  switches the app with `rex.client.queue`, so it needs no Remote
+  Control.

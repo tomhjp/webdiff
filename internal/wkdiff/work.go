@@ -52,6 +52,9 @@ type WorkConfig struct {
 	// Root is the code directory, where wk also looks for the local repo
 	// of a GitHub repo.
 	Root string
+	// Switch asks the app to show the session. If it is false, the
+	// caller does it (the wk_work action).
+	Switch bool
 	// Bin is the wk binary that the diff pane runs.
 	Bin string
 	// Out gets the messages for the user.
@@ -267,11 +270,19 @@ func freeBranch(repo, prefix, topic string) string {
 	return branch
 }
 
+// WorkResult is what Work made or found.
+type WorkResult struct {
+	Branch    string `json:"branch"`
+	Path      string `json:"path"`
+	Session   string `json:"session"`
+	SessionID string `json:"session_id"`
+}
+
 // Work starts work on cfg.Name. See WorkConfig.
-func Work(ctx context.Context, cfg WorkConfig) error {
+func Work(ctx context.Context, cfg WorkConfig) (WorkResult, error) {
 	dir, err := filepath.Abs(cfg.Dir)
 	if err != nil {
-		return err
+		return WorkResult{}, err
 	}
 	out := cfg.Out
 	if out == nil {
@@ -284,7 +295,12 @@ func Work(ctx context.Context, cfg WorkConfig) error {
 		wt, err = branchWorktree(dir, cfg, out)
 	}
 	if err != nil {
-		return err
+		return WorkResult{}, err
+	}
+	res := WorkResult{
+		Branch:  wt.Branch,
+		Path:    wt.Path,
+		Session: wt.Session,
 	}
 
 	rc := &rexClient{
@@ -299,35 +315,39 @@ func Work(ctx context.Context, cfg WorkConfig) error {
 		app = rc.newAppRef(ctx, clientID)
 	}
 
-	sessionID, err := findSession(ctx, rc, wt.Session)
+	res.SessionID, err = findSession(ctx, rc, wt.Session)
 	if err != nil {
-		return err
+		return res, err
 	}
-	if sessionID != "" {
+	if res.SessionID != "" {
 		fmt.Fprintf(out, "session:  %s (open already)\n", wt.Session)
 	} else {
-		sessionID, err = openWorkSession(ctx, rc, cfg, wt, clientID, app)
+		res.SessionID, err = openWorkSession(ctx, rc, cfg, wt, clientID, app)
 		if err != nil {
-			return err
+			return res, err
 		}
 		fmt.Fprintf(out, "session:  %s\n", wt.Session)
 	}
+	if !cfg.Switch {
+		return res, nil
+	}
 	if app == nil {
 		fmt.Fprintf(out, "Not in a Rex app: open the session %s yourself.\n", wt.Session)
-		return nil
+		return res, nil
 	}
 	sc := &rexClient{
 		bin:     rc.bin,
-		session: sessionID,
+		session: res.SessionID,
 	}
 	err = sc.perform(ctx, app, "session.select", map[string]any{
-		"session_id": sessionID,
+		"session_id": res.SessionID,
 	}, "")
 	if err != nil {
-		// Without Remote Control the app refuses.
+		// Without Remote Control the app refuses. The wk_work action
+		// does not need it.
 		fmt.Fprintf(out, "The app did not switch to the session (Remote Control is off?): %v\n", err)
 	}
-	return nil
+	return res, nil
 }
 
 // openWorkSession opens the Rex session of wt: the agent in the first

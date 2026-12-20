@@ -149,6 +149,67 @@ function M.setup(settings)
     end,
   }
 
+  -- wk_work is "wk <name>" from the command palette: it asks for the
+  -- name, runs wk in the directory of the pane, and shows the new
+  -- session. A person ran the action, so the app switches without
+  -- Remote Control (rex.client.queue).
+  rex.action{
+    name = "wk_work",
+    title = "wk: Start Work…",
+    description = "Open a worktree and a session for a topic, a branch, an issue, or a pull request",
+    category = "wk",
+    keywords = "worktree branch issue pull request pr new session start work",
+    args = { name = "string?", agent = "string?" },
+    run = function(ctx, args)
+      local name = args.name
+      if name == nil or name == "" then
+        name = rex.ui.input{
+          title = "Start work",
+          placeholder = "topic, branch, issue or PR (number or URL)",
+        }
+      end
+      if name == nil then return end
+      name = name:gsub("^%s+", ""):gsub("%s+$", "")
+      if name == "" then return end
+      local cwd = os.getenv("HOME")
+      if ctx.block_id then
+        local ok, dir = pcall(cwd_of, ctx.block_id)
+        if ok and dir then cwd = dir end
+      end
+      local cmd = { bin, "-json", "-switch=false" }
+      local agent = args.agent or settings.agent
+      if agent then
+        table.insert(cmd, "-agent")
+        table.insert(cmd, agent)
+      end
+      if ctx.client_id then
+        -- For the panes that wk opens (see wk_diff).
+        table.insert(cmd, "-client")
+        table.insert(cmd, ctx.client_id)
+      end
+      table.insert(cmd, "--")
+      table.insert(cmd, name)
+      -- wk runs gh, git, and rex. The server's PATH is small, so give
+      -- wk settings.path, or the directory of wk (go install puts gh
+      -- there too) and the PATH of a login shell.
+      local path = settings.path
+      if path == nil then
+        local ok, login = pcall(rex.exec.login_path)
+        path = (bin:match("^(.*)/[^/]+$") or ".") .. ":" .. ((ok and login) or "/usr/local/bin:/usr/bin:/bin")
+      end
+      local env = { PATH = path }
+      local r, err = rex.exec(cmd, { timeout = 120, cwd = cwd, env = env })
+      if r == nil then error(err, 0) end
+      if not r.ok then
+        local msg = r.stderr:gsub("%s+$", "")
+        error(msg:match("wk: (.*)$") or msg, 0)
+      end
+      local res = rex.json.decode(r.stdout)
+      queue("session.select", { session_id = res.session_id })
+      return res
+    end,
+  }
+
   rex.action{
     name = "wk_diff_files",
     title = "wk: Go to File in Diff",
@@ -236,6 +297,7 @@ function M.setup(settings)
   b("q", "wk_diff_close")
 
   if key then rex.bind(key, "wk_diff") end
+  if settings.work_key then rex.bind(settings.work_key, "wk_work") end
 end
 
 return M
