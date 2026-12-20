@@ -20,6 +20,7 @@ import (
 	"github.com/tomhjp/webdiff/internal/loopback"
 	"github.com/tomhjp/webdiff/internal/repostats"
 	"github.com/tomhjp/webdiff/internal/tsauth"
+	"github.com/tomhjp/webdiff/internal/worktree"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -164,7 +165,7 @@ func (*sandboxAPI) ListCheckouts(ctx context.Context, _ *connect.Request[sandbox
 					info.export = name
 					info.remote, _ = defaultRemote(t.Path)
 					info.remotes = gitRemotes(ctx, t.Path)
-					info.main = mainBranch(t.Path, info.remote)
+					info.main = worktree.MainBranch(t.Path, info.remote)
 					byCommon[common] = info
 				}
 				c.ExportRepo = info.export

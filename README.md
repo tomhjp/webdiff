@@ -28,6 +28,7 @@ workstation in milestone 2. `deploy/install.sh` sets up both
 | `proto/` | The protos of the sandbox and hub services, the buf config, and `generate.sh` |
 | `gen/` | Go code from `proto/generate.sh`; do not edit |
 | `internal/repostats/`, `internal/gitindex/` | Checkout stats and private git indexes, for `webdiff` |
+| `internal/worktree/` | Managed worktrees (git, names), for `webdiff` and `wk` |
 | `internal/tsauth/` | The allowlist of Tailscale nodes for the sandbox service and `wdd` |
 | `internal/loopback/` | The checks of the listeners on loopback |
 | `third_party/` | A patched copy of terminal-to-html |

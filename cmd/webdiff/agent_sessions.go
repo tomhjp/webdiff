@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/tomhjp/webdiff/internal/worktree"
 )
 
 // A checkout can have more than one agent session. Each session has a
@@ -26,7 +28,7 @@ import (
 
 // webdiffSessionSuffix is the suffix of session 1 of a checkout. The
 // names of the other sessions add their number after it.
-const webdiffSessionSuffix = "-wd"
+const webdiffSessionSuffix = worktree.SessionSuffix
 
 // maxCheckoutSessions is the largest number of agent sessions that one
 // checkout can have.

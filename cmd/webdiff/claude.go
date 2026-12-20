@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tomhjp/webdiff/internal/repostats"
+	"github.com/tomhjp/webdiff/internal/worktree"
 )
 
 // Pane is one agent pane (a Rex block) that's a candidate for receiving
@@ -217,44 +218,6 @@ func defaultRemote(repo string) (string, bool) {
 	return repostats.DefaultRemote(repo)
 }
 
-// mainBranch returns the name of the main branch of repo: "main" or
-// "master". It uses the name of the first ref from repostats.MainRefs
-// that exists.
-// It returns "main" when no ref exists.
-func mainBranch(repo, remote string) string {
-	for _, ref := range repostats.MainRefs(remote) {
-		if exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", ref).Run() == nil {
-			return ref[strings.LastIndex(ref, "/")+1:]
-		}
-	}
-	return "main"
-}
-
-// fetchRemoteMain updates the tracking ref without moving the local main
-// branch (see mainBranch). Do not force the update: a rewritten remote
-// must not replace the diff base without an explicit decision.
-func fetchRemoteMain(repo, remote string) error {
-	name := mainBranch(repo, remote)
-	ref := "refs/heads/" + name + ":refs/remotes/" + remote + "/" + name
-	out, err := exec.Command("git", "-C", repo, "fetch", remote, ref).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// fetchPullHead fetches the head of GitHub pull request n from remote
-// to refs/webdiff/pull/<n>, and returns that ref. The ref is not under
-// refs/remotes/, so "git fetch --prune" does not delete it.
-func fetchPullHead(repo, remote string, n int) (string, error) {
-	ref := "refs/webdiff/pull/" + strconv.Itoa(n)
-	out, err := exec.Command("git", "-C", repo, "fetch", "--no-tags", remote, "+refs/pull/"+strconv.Itoa(n)+"/head:"+ref).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("fetch pull request #%d: %w: %s", n, err, strings.TrimSpace(string(out)))
-	}
-	return ref, nil
-}
-
 // worktreeCreate is a request to create a managed worktree.
 type worktreeCreate struct {
 	// Repo is the name of the repo or managed worktree to start from,
@@ -326,51 +289,18 @@ func createWorktree(ctx context.Context, req worktreeCreate) (name, wtPath strin
 			return "", "", false, actionErrorf(http.StatusConflict, "worktree slug %s is already taken by %s", name, wt.Path)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(wtPath), 0700); err != nil {
-		return "", "", false, actionErrorf(http.StatusInternalServerError, "cannot create worktree parent dir: %v", err)
+	err = worktree.Add(worktree.AddOptions{
+		Src:      ref.abs,
+		Path:     wtPath,
+		Branch:   req.Branch,
+		FromMain: req.FromMain,
+		PR:       req.PR,
+	})
+	if errors.Is(err, worktree.ErrNoRemote) {
+		return "", "", false, actionErrorf(http.StatusBadRequest, "%v", err)
 	}
-
-	remote, hasRemote := defaultRemote(ref.abs)
-	if req.PR > 0 && !hasRemote {
-		return "", "", false, actionErrorf(http.StatusBadRequest, "the repo has no remote to fetch the pull request from")
-	}
-	if hasRemote {
-		if err := fetchRemoteMain(ref.abs, remote); err != nil {
-			return "", "", false, actionErrorf(http.StatusBadGateway, "fetch remote main: %v", err)
-		}
-		if req.PR == 0 {
-			exec.Command("git", "-C", ref.abs, "fetch", remote, req.Branch).Run()
-		}
-	}
-
-	localExists := exec.Command("git", "-C", ref.abs, "rev-parse", "--verify", "refs/heads/"+req.Branch).Run() == nil
-	remoteBranch := "refs/remotes/" + remote + "/" + req.Branch
-	remoteExists := hasRemote && req.PR == 0 && exec.Command("git", "-C", ref.abs, "rev-parse", "--verify", remoteBranch).Run() == nil
-
-	var addCmd *exec.Cmd
-	if localExists {
-		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", wtPath, req.Branch)
-	} else if req.PR > 0 {
-		prRef, err := fetchPullHead(ref.abs, remote, req.PR)
-		if err != nil {
-			return "", "", false, actionErrorf(http.StatusBadGateway, "%v", err)
-		}
-		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", "-b", req.Branch, wtPath, prRef)
-	} else if remoteExists {
-		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", "-b", req.Branch, wtPath, remoteBranch)
-	} else if req.FromMain {
-		base := mainBranch(ref.abs, remote)
-		if hasRemote {
-			if exec.Command("git", "-C", ref.abs, "rev-parse", "--verify", "refs/remotes/"+remote+"/"+base).Run() == nil {
-				base = "refs/remotes/" + remote + "/" + base
-			}
-		}
-		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", "-b", req.Branch, wtPath, base)
-	} else {
-		addCmd = exec.Command("git", "-C", ref.abs, "worktree", "add", "-b", req.Branch, wtPath)
-	}
-	if out, err := addCmd.CombinedOutput(); err != nil {
-		return "", "", false, actionErrorf(http.StatusBadGateway, "git worktree add failed: %s", strings.TrimSpace(string(out)))
+	if err != nil {
+		return "", "", false, actionErrorf(http.StatusBadGateway, "%v", err)
 	}
 	if statsManager != nil {
 		if err := statsManager.RefreshDiscovery(ctx); err != nil {
@@ -544,21 +474,7 @@ func worktreeParentGitDir(wtPath string) (string, bool) {
 // returns "" — the caller rejects that case so we never create a
 // worktree dir with an empty name.
 func worktreeLeaf(branch string) string {
-	s := strings.ToLower(branch)
-	s = strings.TrimPrefix(s, strings.ToLower(defaultBranchPrefix))
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
-			b.WriteRune(r)
-		case r == '-' || r == '_' || r == '.':
-			b.WriteRune(r)
-		case r == '/':
-			b.WriteRune('-')
-		}
-	}
-	// A leading dot would make the dir invisible to managedWorktreePaths.
-	return strings.TrimLeft(b.String(), ".")
+	return worktree.Leaf(branch, defaultBranchPrefix)
 }
 
 // Limits for ResizePane. Pi needs some columns to draw its UI,
@@ -705,8 +621,7 @@ func repoSessionName(repoPath string) string {
 	if base == "" || base == "." || base == "/" {
 		base = "default"
 	}
-	base = strings.NewReplacer(".", "-", ":", "-", " ", "-").Replace(base)
-	return base + webdiffSessionSuffix
+	return worktree.SessionName(base)
 }
 
 // writeJSONError writes a uniform JSON error body with optional extra
