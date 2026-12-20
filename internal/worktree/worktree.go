@@ -97,16 +97,54 @@ func FetchRemoteMain(repo, remote string) error {
 	return nil
 }
 
-// FetchPullHead fetches the head of GitHub pull request n from remote
-// to refs/webdiff/pull/<n>, and returns that ref. The ref is not under
-// refs/remotes/, so "git fetch --prune" does not delete it.
-func FetchPullHead(repo, remote string, n int) (string, error) {
-	ref := "refs/webdiff/pull/" + strconv.Itoa(n)
-	out, err := exec.Command("git", "-C", repo, "fetch", "--no-tags", remote, "+refs/pull/"+strconv.Itoa(n)+"/head:"+ref).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("fetch pull request #%d: %w: %s", n, err, strings.TrimSpace(string(out)))
+// PullRef returns the ref that Fetch fetches the head of GitHub pull
+// request n to. It is not under refs/remotes/, so "git fetch --prune" does
+// not delete it.
+func PullRef(n int) string {
+	return "refs/webdiff/pull/" + strconv.Itoa(n)
+}
+
+// FetchOptions are the options of Fetch.
+type FetchOptions struct {
+	// Branch is a branch to fetch to <remote>/<Branch>, if the remote
+	// has it.
+	Branch string
+	// PR is the number of a GitHub pull request to fetch to PullRef(PR),
+	// or 0.
+	PR int
+}
+
+// Fetch fetches from the default remote of repo (see
+// repostats.DefaultRemote) with one git fetch, to save round trips: the
+// main branch (as FetchRemoteMain does), the branch if the remote has
+// it, and the head of the pull request. It returns the remote, or "" if
+// repo has no remote.
+func Fetch(repo string, opts FetchOptions) (string, error) {
+	remote, ok := repostats.DefaultRemote(repo)
+	if !ok {
+		if opts.PR > 0 {
+			return "", ErrNoRemote
+		}
+		return "", nil
 	}
-	return ref, nil
+	name := MainBranch(repo, remote)
+	// The main branch is not forced, as in FetchRemoteMain.
+	args := []string{"-C", repo, "fetch", remote, "refs/heads/" + name + ":refs/remotes/" + remote + "/" + name}
+	if opts.Branch != "" {
+		// A pattern does not fail when the remote does not have the
+		// branch. A branch name cannot have "*", so the pattern
+		// matches the branch, and only branches whose names start
+		// with its name.
+		args = append(args, "+refs/heads/"+opts.Branch+"*:refs/remotes/"+remote+"/"+opts.Branch+"*")
+	}
+	if opts.PR > 0 {
+		args = append(args, "+refs/pull/"+strconv.Itoa(opts.PR)+"/head:"+PullRef(opts.PR))
+	}
+	out, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		return remote, fmt.Errorf("git fetch %s: %w: %s", remote, err, strings.TrimSpace(string(out)))
+	}
+	return remote, nil
 }
 
 // ErrNoRemote is the error of Add for a pull request in a repo with no
@@ -128,14 +166,18 @@ type AddOptions struct {
 	// refs/pull/<PR>/head of the default remote. This also works for a
 	// pull request from a fork.
 	PR int
+	// Fetched tells Add that the caller did the Fetch for these options
+	// already.
+	Fetched bool
 }
 
-// Add makes a worktree. It first fetches main from the default remote
-// (see repostats.DefaultRemote), and the branch. If the branch exists
-// locally, the worktree checks it out. Else Add makes the branch from the
-// head of the pull request, from <remote>/<branch> if the remote has the
-// branch, from <remote>/main (or the local main) with FromMain, or else
-// from HEAD of Src. An error from git is about the remote or the repo.
+// Add makes a worktree. It first fetches (see Fetch) main, and the
+// branch or the head of the pull request, unless opts.Fetched. If the
+// branch exists locally, the worktree checks it out. Else Add makes the
+// branch from the head of the pull request, from <remote>/<branch> if the
+// remote has the branch, from <remote>/main (or the local main) with
+// FromMain, or else from HEAD of Src. An error from git is about the
+// remote or the repo.
 func Add(opts AddOptions) error {
 	if err := os.MkdirAll(filepath.Dir(opts.Path), 0o700); err != nil {
 		return fmt.Errorf("cannot create the parent directory of the worktree: %w", err)
@@ -147,12 +189,15 @@ func Add(opts AddOptions) error {
 	if opts.PR > 0 && !hasRemote {
 		return ErrNoRemote
 	}
-	if hasRemote {
-		if err := FetchRemoteMain(opts.Src, remote); err != nil {
-			return fmt.Errorf("fetch remote main: %w", err)
+	if hasRemote && !opts.Fetched {
+		fo := FetchOptions{
+			PR: opts.PR,
 		}
 		if opts.PR == 0 {
-			git("fetch", remote, opts.Branch).Run()
+			fo.Branch = opts.Branch
+		}
+		if _, err := Fetch(opts.Src, fo); err != nil {
+			return err
 		}
 	}
 
@@ -165,11 +210,7 @@ func Add(opts AddOptions) error {
 	case localExists:
 		add = git("worktree", "add", opts.Path, opts.Branch)
 	case opts.PR > 0:
-		prRef, err := FetchPullHead(opts.Src, remote, opts.PR)
-		if err != nil {
-			return err
-		}
-		add = git("worktree", "add", "-b", opts.Branch, opts.Path, prRef)
+		add = git("worktree", "add", "-b", opts.Branch, opts.Path, PullRef(opts.PR))
 	case remoteExists:
 		add = git("worktree", "add", "-b", opts.Branch, opts.Path, remoteBranch)
 	case opts.FromMain:

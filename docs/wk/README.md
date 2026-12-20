@@ -490,8 +490,9 @@ sandbox, and the app switches only with Remote Control):
    `nav`) is the subcommand: write it as `tomhjp/diff`.
 2. The worktree: wk makes it with `internal/worktree`, the code that
    webdiff's **+ worktree** uses, and does not need webdiff. It fetches
-   main, and makes a new branch from the latest `<remote>/main`, or checks
-   out the branch if it exists (local or on the remote).
+   main and the branch in one git fetch, and makes a new branch from the
+   latest `<remote>/main`, or checks out the branch if it exists (local or
+   on the remote).
    The worktree is at `<root>/wt/<repo>/<leaf>`, where `<root>/<repo>` is
    the main repo of the current directory, so `<root>` is webdiff's code
    directory if the repo is directly in it. The web UI shows the worktree
@@ -709,3 +710,6 @@ To remove it from the sandbox: delete the last three lines of
   first version got the worktree from the webdiff agent API. Then the
   worktree code moved to `internal/worktree`, which webdiff and wk share,
   so that wk does not need webdiff (and can run on the Mac later).
+- 2026-12-20: `internal/worktree` fetches main, the branch, and the pull
+  request in one git fetch (webdiff too): one round trip to rogitproxy
+  (about 1.2 s), not two.

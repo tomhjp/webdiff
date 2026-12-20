@@ -124,6 +124,51 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+func TestFetchPR(t *testing.T) {
+	root, oldMain, newMain := testRepos(t)
+	repo := filepath.Join(root, "repo")
+	remote := gitIn(t, repo, "remote", "get-url", "origin")
+	// A pull request from a fork: only refs/pull/7/head has it.
+	gitIn(t, remote, "update-ref", "refs/pull/7/head", newMain)
+
+	// A branch that the remote does not have is not an error.
+	got, err := Fetch(repo, FetchOptions{
+		Branch: "tomhjp/none",
+		PR:     7,
+	})
+	if err != nil || got != "origin" {
+		t.Fatalf("Fetch = %q, %v", got, err)
+	}
+	if sha := gitIn(t, repo, "rev-parse", PullRef(7)); sha != newMain {
+		t.Errorf("%s = %s, want %s", PullRef(7), sha, newMain)
+	}
+	if sha := gitIn(t, repo, "rev-parse", "origin/main"); sha != newMain {
+		t.Errorf("origin/main = %s, want %s", sha, newMain)
+	}
+	// The branch of the remote comes with it.
+	if _, err := Fetch(repo, FetchOptions{Branch: "tomhjp/remote"}); err != nil {
+		t.Fatal(err)
+	}
+	if sha := gitIn(t, repo, "rev-parse", "origin/tomhjp/remote"); sha != oldMain {
+		t.Errorf("origin/tomhjp/remote = %s, want %s", sha, oldMain)
+	}
+
+	path := filepath.Join(root, Dir, "repo", "review-pr-7")
+	err = Add(AddOptions{
+		Src:     repo,
+		Path:    path,
+		Branch:  "review/pr-7",
+		PR:      7,
+		Fetched: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sha := gitIn(t, path, "rev-parse", "HEAD"); sha != newMain {
+		t.Errorf("HEAD = %s, want %s", sha, newMain)
+	}
+}
+
 func TestAddPRWithNoRemote(t *testing.T) {
 	repo := t.TempDir()
 	gitIn(t, repo, "init", "-q", "-b", "main")
