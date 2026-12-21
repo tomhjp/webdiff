@@ -231,16 +231,19 @@ A full-screen view (taps, a heading row) of the changes of the branch,
 which opens the diff of one file at a time in a split, in the scrollback
 view, so that Rex scrolls it.
 
-- **Changes view**: the branch and its base, **All changes** (merge base
-  to working tree) with its files and lines, **● Uncommitted** (if there
-  are uncommitted changes), and one row for each commit (newest first,
-  without merges, at most 200) with its lines. A tap on a row shows its
-  files. With no commits on the branch, the navigator starts in the files
-  view of all changes.
-- **Files view**: the change at the top (its label and size), and one row
-  for each file with its status and lines. A tap on a file shows its diff
-  in the **file pane**: a split below the navigator on a narrow screen
-  (the navigator keeps 35%), else at the right (40%).
+- **One list**: **▾ ● Uncommitted** (if there are uncommitted changes)
+  with its size, then each commit (newest first, without merges, at most
+  200): its full subject, on more than one row if it is long, and a row
+  with its short SHA, its age, and its lines. Under each change, its
+  files, with their status and lines. For a commit, the first file is
+  `/COMMIT_MSG` (see below). A tap on a change shows or hides its files
+  (▾ or ▸). The three newest changes show their files when the navigator
+  first sees them; the others start hidden. The files come from one
+  `git diff` without colors (`ListFiles`); the files of a commit are
+  kept, and the uncommitted files are read again at each load.
+- A tap on a file shows the diff of its change in the **file pane**,
+  from that file: a split below the navigator on a narrow screen (the
+  navigator keeps 35%), else at the right (40%).
 - **File pane** (`wk diff -focus <path> -scope … [-commit]`, label
   `wk-file`): the whole diff of the change, which starts at the heading
   of the file. The full-screen view puts the heading at the top. The
@@ -251,8 +254,8 @@ view, so that Rex scrolls it.
   does not compute the diff again: it only scrolls. The pane writes its
   state (`PaneState`, `PaneStatePath`): its mode, and the file at the top
   of its view. The navigator reads it every 300 ms, marks that file in
-  the files view, and scrolls the list to it. The full-screen view knows
-  the file at the top. The scrollback view knows only the file that it
+  the list (under the change of the pane), and scrolls the list to it.
+  The full-screen view knows the file at the top. The scrollback view knows only the file that it
   scrolled to: the app scrolls it and does not tell (see
   [Sticky headings](#sticky-headings-in-the-scrollback-view)). When the
   full-screen view switches to the scrollback view, the scrollback view
@@ -277,9 +280,10 @@ view, so that Rex scrolls it.
   [Remote Control](#remote-control-an-experiment-since-2026-12-19)).
 - Taps in a full-screen pane open the iOS keyboard. Settings › Keyboard ›
   Open Keyboard Manually stops that; the keyboard button then opens it.
-- **Heading row**: **Changes**, **Files** (all changes), **Send n ▸** when
-  there are comments (pastes the review into the agent's pane), **✕**
-  (closes the navigator and its file pane).
+- **Heading row**: the branch, the size of all its changes (merge base to
+  working tree), **Send n ▸** when there are comments (pastes the review
+  into the agent's pane), and **✕** (closes the navigator and its file
+  pane). A tap on the rest of the row scrolls the list to the top.
 - The navigator loads again when HEAD, the merge base, or the working
   tree changes (every 2 seconds). HEAD is necessary: a commit does not
   change the merge base or the tree of the working tree.
@@ -288,7 +292,7 @@ view, so that Rex scrolls it.
   file with the message only (no parent, author, or dates, as Gerrit
   has). It has line numbers, and you can comment on its lines.
   It does not count in the size of the commit.
-- Keys: j/k, h or esc (changes), f (files), t (mode of the pane), r, q.
+- Keys: j/k, t (mode of the pane), r, q.
 - `wk_diff` opens it from iOS (`mode=nav`).
 
 ## Remote Control (an experiment, since 2026-12-19)
@@ -873,3 +877,8 @@ To remove it from the sandbox: delete the last three lines of
   HEAD now.
 - 2026-12-21: As in Gerrit, the diff of a commit has the commit message
   as its first file, `/COMMIT_MSG`.
+- 2026-12-21: The navigator has one list, not a changes view and a files
+  view: each change (uncommitted, each commit) has its full subject, its
+  short SHA, and its lines, with its files under it. A tap on a change
+  shows or hides its files. The heading row has the branch, the size,
+  send, and close.

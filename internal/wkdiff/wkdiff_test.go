@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -268,11 +269,12 @@ func TestNavCommit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nv := &navView{
-		repo: repo,
-		cfg: NavConfig{
-			Base: "main",
-		},
+	nv := newNavView(NavConfig{
+		Base: "main",
+	}, repo)
+	nv.t = &tui{
+		w: 60,
+		h: 40,
 	}
 	nv.load(ctx)
 	if nv.uncommitted.Files != 1 || len(nv.commits) != 0 {
@@ -296,6 +298,37 @@ func TestNavCommit(t *testing.T) {
 	c := nv.commits[0]
 	if c.Subject != "change a" || c.Stat.Files != 1 {
 		t.Errorf("commit = %+v", c)
+	}
+
+	// The list has the commit, and under it its files: the message,
+	// then a. A tap on the commit hides them.
+	os.WriteFile(filepath.Join(dir, "b"), []byte("new\n"), 0o644)
+	nv.load(ctx)
+	files := func() []string {
+		var out []string
+		for _, r := range nv.listRows() {
+			if r.action == "open" {
+				out = append(out, r.change.key+":"+r.file.Path)
+			}
+		}
+		return out
+	}
+	want := []string{
+		uncommittedKey + ":b",
+		c.SHA + ":" + CommitMessagePath,
+		c.SHA + ":a",
+	}
+	if got := files(); !slices.Equal(got, want) {
+		t.Errorf("files = %q, want %q", got, want)
+	}
+	for _, r := range nv.listRows() {
+		if r.action == "toggle" && r.change.key == c.SHA {
+			nv.toggle(ctx, r.change)
+			break
+		}
+	}
+	if got := files(); !slices.Equal(got, want[:1]) {
+		t.Errorf("files after the toggle = %q, want %q", got, want[:1])
 	}
 
 	// The diff of the commit has the commit message as its first file.

@@ -7,16 +7,17 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
 // This file is the navigator (wk nav): a full-screen view of the
-// changes of the branch, for iOS. It shows the size of the whole change,
-// one row for the uncommitted changes, and one row for each commit. A tap
-// on one shows its files. A tap on a file shows its diff in a split (the
-// file pane: wk diff -file, in the scrollback, which Rex scrolls on the
-// phone). The file pane can switch to the full-screen view to comment.
+// changes of the branch, for iOS. The heading has the branch and the size
+// of all its changes. The list has the uncommitted changes and each
+// commit, and under each one its files, with their sizes. A tap on a
+// change shows or hides its files. A tap on a file shows the diff of its
+// change in a split, from that file (the file pane: wk diff -focus, in
+// the scrollback, which Rex scrolls on the phone). The file pane can
+// switch to the full-screen view to comment.
 
 // NavConfig is the config of the navigator.
 type NavConfig struct {
@@ -33,19 +34,25 @@ type NavConfig struct {
 	Log        func(format string, args ...any)
 }
 
-const (
-	navChanges = "changes"
-	navFiles   = "files"
+const filePaneLabel = "wk-file"
 
-	filePaneLabel = "wk-file"
-)
+// uncommittedKey is the key of the uncommitted changes in the maps of
+// navView. The key of a commit is its SHA.
+const uncommittedKey = "uncommitted"
 
-// navSel is a change that the files view shows.
-type navSel struct {
+// navExpandFirst is the number of changes (the newest) that show their
+// files when the navigator first sees them.
+const navExpandFirst = 3
+
+// navChange is a change of the list: the uncommitted changes, or a
+// commit.
+type navChange struct {
+	key    string
 	scope  Scope
-	commit string
-	label  string
+	commit string // for the commit scope
 	stat   Stat
+	// For a commit.
+	short, subject, when string
 }
 
 type navView struct {
@@ -55,26 +62,31 @@ type navView struct {
 	rc    *rexClient // nil outside Rex
 	t     *tui
 
-	view   string
 	offset int
 	msg    string
 
 	// The changes.
 	branch      string
-	baseName    string
 	all         Stat
 	uncommitted Stat
 	commits     []Commit
 	fingerprint string
 	loadErr     error
 
-	// The files view.
-	sel   navSel
-	files []*File
+	// The files of each change, by key. The files of a commit do not
+	// change, so they stay. The navigator reads the uncommitted files
+	// again at each load.
+	files    map[string][]*File
+	filesErr map[string]error
+	// expanded tells which changes show their files. seen has the
+	// changes that got their default.
+	expanded map[string]bool
+	seen     map[string]bool
 
 	// The file pane.
 	pane     string // the block, or ""
 	paneMode string // "read" or "comment"
+	paneKey  string // the change that the pane shows
 	paneFile string
 	// paneSet is when the navigator last set the mode or the file of the
 	// pane. A state of the pane (PaneState) that is older is old.
@@ -95,21 +107,12 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 	if err != nil {
 		return err
 	}
-	nv := &navView{
-		cfg:   cfg,
-		repo:  repo,
-		store: newCommentStore(repo),
-		view:  navChanges,
-	}
+	nv := newNavView(cfg, repo)
 	nv.rc, _ = newRexClient()
 	if nv.rc != nil && cfg.Client != "" {
 		nv.app = nv.rc.newAppRef(ctx, cfg.Client)
 	}
 	nv.load(ctx)
-	if len(nv.commits) == 0 {
-		// No commits on the branch yet: the files of all changes.
-		nv.showFiles(ctx, nv.allSel())
-	}
 	t, err := openTUI()
 	if err != nil {
 		return err
@@ -186,16 +189,25 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 		case r := <-checked:
 			checking = false
 			if r.paneGone {
-				nv.pane, nv.paneFile = "", ""
+				nv.pane, nv.paneKey, nv.paneFile = "", "", ""
 			}
 			if r.fp != "" && r.fp != nv.fingerprint {
 				nv.load(ctx)
-				if nv.view == navFiles {
-					nv.reloadFiles(ctx)
-				}
 			}
 		}
 		nv.draw()
+	}
+}
+
+func newNavView(cfg NavConfig, repo *Repo) *navView {
+	return &navView{
+		cfg:      cfg,
+		repo:     repo,
+		store:    newCommentStore(repo),
+		files:    map[string][]*File{},
+		filesErr: map[string]error{},
+		expanded: map[string]bool{},
+		seen:     map[string]bool{},
 	}
 }
 
@@ -231,7 +243,6 @@ func (nv *navView) load(ctx context.Context) {
 		nv.loadErr = err
 		return
 	}
-	nv.baseName = strings.TrimSuffix(rg.Label, "…working tree")
 	nv.all, _ = r.DiffStat(ctx, rg)
 	base := rg.Base
 	nv.fingerprint = head + " " + rg.Base + " " + rg.Target
@@ -245,60 +256,79 @@ func (nv *navView) load(ctx context.Context) {
 	if err != nil {
 		nv.loadErr = err
 	}
-}
-
-func (nv *navView) allSel() navSel {
-	return navSel{
-		scope: ScopeBranch,
-		label: "All changes",
-		stat:  nv.all,
+	delete(nv.files, uncommittedKey)
+	delete(nv.filesErr, uncommittedKey)
+	for i, c := range nv.changes() {
+		if !nv.seen[c.key] {
+			nv.seen[c.key] = true
+			nv.expanded[c.key] = i < navExpandFirst
+		}
+		if nv.expanded[c.key] {
+			nv.loadFiles(ctx, c)
+		}
 	}
 }
 
-func (nv *navView) showFiles(ctx context.Context, sel navSel) {
-	nv.sel = sel
-	nv.view = navFiles
-	nv.offset = 0
-	nv.reloadFiles(ctx)
+// changes returns the changes of the list: the uncommitted changes (if
+// there are some), then the commits, the newest first.
+func (nv *navView) changes() []navChange {
+	var out []navChange
+	if nv.uncommitted.Files > 0 {
+		out = append(out, navChange{
+			key:   uncommittedKey,
+			scope: ScopeUncommitted,
+			stat:  nv.uncommitted,
+		})
+	}
+	for _, c := range nv.commits {
+		out = append(out, navChange{
+			key:     c.SHA,
+			scope:   ScopeCommit,
+			commit:  c.SHA,
+			stat:    c.Stat,
+			short:   c.Short,
+			subject: c.Subject,
+			when:    c.When,
+		})
+	}
+	return out
 }
 
-// reloadFiles reads the files of the change of the files view.
-func (nv *navView) reloadFiles(ctx context.Context) {
+// loadFiles reads the files of c, if the navigator does not have them.
+func (nv *navView) loadFiles(ctx context.Context, c navChange) {
+	if _, ok := nv.files[c.key]; ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	nv.files = nil
-	arg := nv.cfg.Base
-	if nv.sel.scope == ScopeCommit {
-		arg = nv.sel.commit
-	}
-	rg, err := nv.repo.Resolve(ctx, nv.sel.scope, arg)
-	if err != nil {
-		nv.msg = err.Error()
-		return
-	}
-	defer rg.Close()
-	d, err := Compute(ctx, nv.repo, rg, Options{
-		NoFilter: true,
-	})
-	if err != nil {
-		nv.msg = err.Error()
-		return
-	}
-	nv.files = d.Files
-	if nv.sel.scope != ScopeCommit {
-		nv.sel.stat = Stat{
-			Files:   len(d.Files),
-			Added:   d.Added,
-			Removed: d.Removed,
+	rg, err := nv.repo.Resolve(ctx, c.scope, c.commit)
+	if err == nil {
+		var files []*File
+		files, err = ListFiles(ctx, nv.repo, rg)
+		rg.Close()
+		if err == nil {
+			nv.files[c.key] = files
+			delete(nv.filesErr, c.key)
+			return
 		}
+	}
+	nv.filesErr[c.key] = err
+}
+
+// toggle shows or hides the files of c.
+func (nv *navView) toggle(ctx context.Context, c navChange) {
+	nv.expanded[c.key] = !nv.expanded[c.key]
+	if nv.expanded[c.key] {
+		delete(nv.filesErr, c.key)
+		nv.loadFiles(ctx, c)
 	}
 }
 
 // navRow is a row of the list, and what a tap on it does.
 type navRow struct {
 	cells  []cell
-	action string
-	sel    navSel
+	action string // "toggle" or "open"
+	change navChange
 	file   *File
 	fill   *Color
 }
@@ -326,98 +356,109 @@ func leftRight(w int, left, right []cell) []cell {
 	return append(out, right...)
 }
 
-func (nv *navView) changeRows() []navRow {
+// listRows returns the rows of the list. Each change has a heading (for
+// a commit: its full subject, on more than one row if it is long, and a
+// row with its short SHA, its age, and its size), then its files if it
+// is expanded. A tap on the heading shows or hides the files.
+func (nv *navView) listRows() []navRow {
 	w := nv.t.w
 	var rows []navRow
 	add := func(r navRow) { rows = append(rows, r) }
+	if nv.msg != "" {
+		for _, r := range wrapCells(text(" "+nv.msg, Style{FG: indexed(1)}), w, w) {
+			add(navRow{cells: r})
+		}
+	}
 	if nv.loadErr != nil {
 		for _, r := range wrapCells(text(" "+nv.loadErr.Error(), Style{FG: indexed(1)}), w, w) {
 			add(navRow{cells: r})
 		}
 		return rows
 	}
-	add(navRow{
-		cells:  leftRight(w, text(" All changes", Style{Bold: true}), statText(nv.all, true)),
-		action: "files",
-		sel:    nv.allSel(),
-	})
-	add(navRow{
-		cells:  text("   "+nv.baseName+"…working tree", faintStyle),
-		action: "files",
-		sel:    nv.allSel(),
-	})
-	add(navRow{})
-	if nv.uncommitted.Files > 0 {
-		sel := navSel{
-			scope: ScopeUncommitted,
-			label: "Uncommitted",
-			stat:  nv.uncommitted,
-		}
-		left := text(" ● ", Style{FG: indexed(3)})
-		left = append(left, text("Uncommitted", Style{Bold: true})...)
-		add(navRow{
-			cells:  leftRight(w, left, statText(nv.uncommitted, true)),
-			action: "files",
-			sel:    sel,
-		})
-	}
-	if len(nv.commits) == 0 && nv.uncommitted.Files == 0 {
+	changes := nv.changes()
+	if len(changes) == 0 {
 		add(navRow{cells: text(" No changes.", faintStyle)})
 	}
-	for _, c := range nv.commits {
-		sel := navSel{
-			scope:  ScopeCommit,
-			commit: c.SHA,
-			label:  c.Short + " " + c.Subject,
-			stat:   c.Stat,
+	for i, c := range changes {
+		if i > 0 {
+			add(navRow{})
 		}
-		left := text(" "+c.Short+" ", Style{FG: indexed(3)})
-		left = append(left, text(c.Subject, Style{})...)
-		add(navRow{
-			cells:  leftRight(w, left, statText(c.Stat, false)),
-			action: "files",
-			sel:    sel,
-		})
+		open := nv.expanded[c.key]
+		arrow := text(" ▸ ", faintStyle)
+		if open {
+			arrow = text(" ▾ ", faintStyle)
+		}
+		heading := func(cs []cell) {
+			add(navRow{
+				cells:  cs,
+				action: "toggle",
+				change: c,
+			})
+		}
+		if c.scope == ScopeUncommitted {
+			left := append(arrow, text("● ", Style{FG: indexed(3)})...)
+			left = append(left, text("Uncommitted", Style{Bold: true})...)
+			heading(leftRight(w, left, statText(c.stat, true)))
+		} else {
+			for j, r := range wrapCells(text(c.subject, Style{Bold: true}), w-3, w-3) {
+				lead := arrow
+				if j > 0 {
+					lead = pad(3, Style{})
+				}
+				heading(append(lead, r...))
+			}
+			left := text("   "+c.short, Style{FG: indexed(3)})
+			left = append(left, text(" · "+c.when, faintStyle)...)
+			heading(leftRight(w, left, statText(c.stat, false)))
+		}
+		if !open {
+			continue
+		}
+		if err := nv.filesErr[c.key]; err != nil {
+			for _, r := range wrapCells(text(err.Error(), Style{FG: indexed(1)}), w-3, w-3) {
+				add(navRow{cells: append(pad(3, Style{}), r...)})
+			}
+			continue
+		}
+		files := nv.files[c.key]
+		if len(files) == 0 {
+			add(navRow{cells: text("   No files changed.", faintStyle)})
+		}
+		for _, f := range files {
+			add(nv.fileRow(c, f))
+		}
 	}
 	return rows
 }
 
-func (nv *navView) fileRows() []navRow {
+// fileRow is the row of the file f of the change c.
+func (nv *navView) fileRow(c navChange, f *File) navRow {
 	w := nv.t.w
-	var rows []navRow
-	if nv.msg != "" {
-		rows = append(rows, navRow{cells: text(" "+nv.msg, Style{FG: indexed(1)})})
-	}
-	if len(nv.files) == 0 && nv.msg == "" {
-		rows = append(rows, navRow{cells: text(" No files changed.", faintStyle)})
-	}
-	for _, f := range nv.files {
-		left := text(" "+string(f.Status)+" ", statusStyle(f.Status))
-		left = append(left, pathCells(f)...)
-		right := statCells(f.Added, f.Removed, f.Binary)
-		room := w - cellsWidth(right) - 1
-		left = truncateLeft(left, max(room, 6))
-		cs := append(left, pad(w-cellsWidth(left)-cellsWidth(right), Style{})...)
-		cs = append(cs, right...)
-		var fill *Color
-		if f.Path == nv.paneFile && nv.pane != "" {
-			// The file that the pane shows.
-			bg := indexed(237)
-			for i := range cs {
-				if cs[i].style.BG.Kind == ColorDefault {
-					cs[i].style.BG = bg
-				}
+	// The status stays, and the path gets shorter at its start.
+	left := text("   "+string(f.Status)+" ", statusStyle(f.Status))
+	right := statCells(f.Added, f.Removed, f.Binary)
+	room := w - cellsWidth(left) - cellsWidth(right) - 1
+	left = append(left, truncateLeft(pathCells(f), max(room, 6))...)
+	cs := append(left, pad(w-cellsWidth(left)-cellsWidth(right), Style{})...)
+	cs = append(cs, right...)
+	var fill *Color
+	if nv.pane != "" && c.key == nv.paneKey && f.Path == nv.paneFile {
+		// The file that the pane shows.
+		bg := indexed(237)
+		for i := range cs {
+			if cs[i].style.BG.Kind == ColorDefault {
+				cs[i].style.BG = bg
 			}
-			fill = &bg
 		}
-		rows = append(rows, navRow{
-			cells:  cs,
-			action: "open",
-			file:   f,
-			fill:   fill,
-		})
+		fill = &bg
 	}
-	return rows
+	return navRow{
+		cells:  cs,
+		action: "open",
+		change: c,
+		file:   f,
+		fill:   fill,
+	}
 }
 
 // fixedRows returns the rows at the top that do not scroll, with their
@@ -428,36 +469,35 @@ func (nv *navView) fixedRows() ([]string, []button) {
 	var rows []string
 	var buttons []button
 
-	// Row 0: the views, and send.
-	rb := &rowBuilder{}
 	view := map[bool]Style{true: btnActive, false: btnStyle}
-	rb.add(text(" ", paneBar))
-	rb.button(" Changes ", view[nv.view == navChanges], "changes", "")
-	rb.add(text(" ", paneBar))
-	rb.button(" Files ", view[nv.view == navFiles], "files", "")
-	if n := len(nv.store.load()); n > 0 {
-		rb.add(text(" ", paneBar))
-		rb.button(fmt.Sprintf(" Send %d ▸ ", n), btnStyle, "send", "")
-	}
-	rb.add(text(" ", paneBar))
-	rb.button(" ✕ ", btnDanger, "quit", "")
-	rows = append(rows, emitRow(w, rb.cells, &bg))
-	buttons = append(buttons, rb.buttons...)
 
-	// Row 1: what the list shows.
-	var left, right []cell
-	if nv.view == navChanges {
-		left = text(" "+nv.branch, Style{BG: bg, Bold: true})
-		left = append(left, text(" vs "+nv.baseName, Style{BG: bg, Faint: true})...)
-		right = statText(nv.all, false)
-	} else {
-		left = text(" "+nv.sel.label, Style{BG: bg, Bold: true})
-		right = statText(nv.sel.stat, true)
+	// Row 0: the branch, the size of all its changes, send, and close.
+	// The branch gets shorter first, then the size goes.
+	right := &rowBuilder{}
+	if n := len(nv.store.load()); n > 0 {
+		right.add(text(" ", paneBar))
+		right.button(fmt.Sprintf(" Send %d ▸ ", n), btnStyle, "send", "")
 	}
-	for i := range right {
-		right[i].style.BG = bg
+	right.add(text(" ", paneBar))
+	right.button(" ✕ ", btnDanger, "quit", "")
+	stat := statText(nv.all, true)
+	for i := range stat {
+		stat[i].style.BG = bg
 	}
-	rows = append(rows, emitRow(w, leftRight(w, left, right), &bg))
+	room := w - cellsWidth(right.cells) - 1
+	if cellsWidth(stat)+12 > room {
+		stat = nil
+	}
+	left := truncate(text(" "+nv.branch, Style{BG: bg, Bold: true}), max(room-cellsWidth(stat), 1))
+	row := append(left, pad(max(room-cellsWidth(left)-cellsWidth(stat), 0), Style{BG: bg})...)
+	row = append(row, stat...)
+	x0 := cellsWidth(row)
+	for _, b := range right.buttons {
+		b.x0 += x0
+		b.x1 += x0
+		buttons = append(buttons, b)
+	}
+	rows = append(rows, emitRow(w, append(row, right.cells...), &bg))
 
 	// Row 2, with a file pane: the mode of the pane.
 	if nv.pane != "" {
@@ -474,13 +514,6 @@ func (nv *navView) fixedRows() ([]string, []button) {
 		buttons = append(buttons, rb.buttons...)
 	}
 	return rows, buttons
-}
-
-func (nv *navView) listRows() []navRow {
-	if nv.view == navFiles {
-		return nv.fileRows()
-	}
-	return nv.changeRows()
 }
 
 func (nv *navView) draw() {
@@ -510,10 +543,6 @@ func (nv *navView) handle(ctx context.Context, ev input) bool {
 			nv.offset++
 		case "k", "up":
 			nv.offset--
-		case "esc", "h", "left":
-			nv.view, nv.offset = navChanges, 0
-		case "f":
-			nv.showFiles(ctx, nv.allSel())
 		case "t":
 			if nv.paneMode == "comment" {
 				nv.setMode(ctx, "read")
@@ -521,10 +550,8 @@ func (nv *navView) handle(ctx context.Context, ev input) bool {
 				nv.setMode(ctx, "comment")
 			}
 		case "r":
+			nv.msg = ""
 			nv.load(ctx)
-			if nv.view == navFiles {
-				nv.reloadFiles(ctx)
-			}
 		}
 	case inTap:
 		return nv.tap(ctx, ev.x, ev.y)
@@ -545,12 +572,6 @@ func (nv *navView) tap(ctx context.Context, x, y int) bool {
 		switch b.action {
 		case "quit":
 			return true
-		case "changes":
-			nv.view, nv.offset = navChanges, 0
-		case "files":
-			if nv.view != navFiles {
-				nv.showFiles(ctx, nv.allSel())
-			}
 		case "send":
 			nv.send(ctx)
 		case "read":
@@ -567,18 +588,19 @@ func (nv *navView) tap(ctx context.Context, x, y int) bool {
 	}
 	r := list[i]
 	switch r.action {
-	case "files":
+	case "toggle":
 		nv.msg = ""
-		nv.showFiles(ctx, r.sel)
+		nv.toggle(ctx, r.change)
 	case "open":
-		nv.open(ctx, r.file)
+		nv.msg = ""
+		nv.open(ctx, r.change, r.file)
 	}
 	return false
 }
 
-// open shows the diff of a file in the file pane, and makes the pane if
-// there is none.
-func (nv *navView) open(ctx context.Context, f *File) {
+// open shows the diff of the change c in the file pane, from the file
+// f, and makes the pane if there is none.
+func (nv *navView) open(ctx context.Context, c navChange, f *File) {
 	if nv.rc == nil {
 		nv.msg = "Not in Rex: no pane for the file."
 		return
@@ -586,9 +608,9 @@ func (nv *navView) open(ctx context.Context, f *File) {
 	// The pane shows the whole diff of the change, from the heading of
 	// the file.
 	req := Request{
-		Scope:  nv.sel.scope,
+		Scope:  c.scope,
 		Base:   nv.cfg.Base,
-		Commit: nv.sel.commit,
+		Commit: c.commit,
 		Focus:  f.Path,
 	}
 	if nv.pane != "" && nv.rc.blockExists(ctx, nv.pane) {
@@ -603,7 +625,7 @@ func (nv *navView) open(ctx context.Context, f *File) {
 			nv.msg = err.Error()
 			return
 		}
-		nv.paneFile, nv.paneSet = f.Path, time.Now()
+		nv.paneKey, nv.paneFile, nv.paneSet = c.key, f.Path, time.Now()
 		nv.showPane(ctx, nv.pane)
 		return
 	}
@@ -636,7 +658,7 @@ func (nv *navView) open(ctx context.Context, f *File) {
 		nv.msg = err.Error()
 		return
 	}
-	nv.pane, nv.paneFile, nv.paneMode, nv.paneSet = id, f.Path, "read", time.Now()
+	nv.pane, nv.paneKey, nv.paneFile, nv.paneMode, nv.paneSet = id, c.key, f.Path, "read", time.Now()
 	nv.showPane(ctx, id)
 }
 
@@ -675,16 +697,16 @@ func (nv *navView) readPaneState() bool {
 	return changed
 }
 
-// showListFile scrolls the files view so that the row of the file p is
-// on the screen.
+// showListFile scrolls the list so that the row of the file p of the
+// change of the pane is on the screen.
 func (nv *navView) showListFile(p string) {
-	if nv.view != navFiles || nv.t == nil {
+	if nv.t == nil {
 		return
 	}
 	fixed, _ := nv.fixedRows()
 	h := nv.t.h - len(fixed)
-	for i, r := range nv.fileRows() {
-		if r.file == nil || r.file.Path != p {
+	for i, r := range nv.listRows() {
+		if r.file == nil || r.change.key != nv.paneKey || r.file.Path != p {
 			continue
 		}
 		if i < nv.offset {

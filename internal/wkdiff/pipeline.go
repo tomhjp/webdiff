@@ -145,6 +145,31 @@ func Compute(ctx context.Context, repo *Repo, rg *Range, opts Options) (*Diff, e
 	return d, nil
 }
 
+// ListFiles returns the files of the diff of rg with their sizes, but
+// without their lines. It is cheaper than Compute: one git diff, with no
+// colors and no pager. As in Compute, the commit message is the first
+// file of a commit.
+func ListFiles(ctx context.Context, repo *Repo, rg *Range) ([]*File, error) {
+	out, err := runGit(ctx, repo.Top, rg.Env, "diff", "--no-ext-diff", "--no-textconv", "-M", "--src-prefix=a/", "--dst-prefix=b/",
+		"--no-color", rg.Base, rg.Target, "--")
+	if err != nil {
+		return nil, err
+	}
+	files := parseFiles(splitLines(strings.ToValidUTF8(string(out), "\uFFFD")), nil)
+	for _, f := range files {
+		f.Hunks = nil
+	}
+	if rg.Scope == ScopeCommit {
+		mf, err := commitMessageFile(ctx, repo, rg.Target)
+		if err != nil {
+			return nil, err
+		}
+		mf.Hunks = nil
+		files = append([]*File{mf}, files...)
+	}
+	return files, nil
+}
+
 func splitLines(s string) []string {
 	s = strings.TrimSuffix(s, "\n")
 	if s == "" {
