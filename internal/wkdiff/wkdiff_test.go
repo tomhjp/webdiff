@@ -241,7 +241,8 @@ func TestParseInput(t *testing.T) {
 }
 
 // TestNavCommit checks that the navigator sees a commit: the
-// fingerprint changes, and the uncommitted changes go.
+// fingerprint changes, the uncommitted changes go, and the commit has
+// its message.
 func TestNavCommit(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
@@ -297,4 +298,40 @@ func TestNavCommit(t *testing.T) {
 		t.Errorf("commit = %+v", c)
 	}
 
+	// The diff of the commit has the commit message as its first file.
+	rg, err := repo.Resolve(ctx, ScopeCommit, c.SHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Compute(ctx, repo, rg, Options{
+		NoFilter: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Files) != 2 || d.Files[0].Path != CommitMessagePath || d.Files[1].Path != "a" {
+		t.Fatalf("files = %v", d.Files)
+	}
+	if d.Added != 1 || d.Removed != 1 {
+		t.Errorf("size = +%d -%d, want the size without the message", d.Added, d.Removed)
+	}
+	var got []string
+	for _, l := range d.Files[0].Hunks[0].Lines {
+		got = append(got, l.Text)
+	}
+	text := strings.Join(got, "\n")
+	if text != "change a\n\nThe body,\nin two lines." {
+		t.Errorf("message file:\n%s", text)
+	}
+	// Without the message for a path filter.
+	d, err = Compute(ctx, repo, rg, Options{
+		NoFilter: true,
+		Paths:    []string{"a"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Files) != 1 {
+		t.Errorf("with a path filter: %d files", len(d.Files))
+	}
 }

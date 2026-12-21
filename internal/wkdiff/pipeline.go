@@ -133,6 +133,15 @@ func Compute(ctx context.Context, repo *Repo, rg *Range, opts Options) (*Diff, e
 			}
 		}
 	}
+	// The commit message is the first file of a commit, as in Gerrit.
+	// It does not count in the size of the diff.
+	if rg.Scope == ScopeCommit && len(opts.Paths) == 0 {
+		mf, err := commitMessageFile(ctx, repo, rg.Target)
+		if err != nil {
+			return nil, err
+		}
+		d.Files = append([]*File{mf}, d.Files...)
+	}
 	return d, nil
 }
 

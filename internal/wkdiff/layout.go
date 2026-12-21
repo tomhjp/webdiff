@@ -525,6 +525,9 @@ func (p *page) fileHeading(f *File, folded bool) int {
 	p.emit(true, text(strings.Repeat("▄", p.width), edge), nil)
 	title := len(p.rows)
 	dir, name := path.Split(f.Path)
+	if f.Path == CommitMessagePath {
+		dir, name = "", f.Path
+	}
 	p.barIn(headingStyle, false, append(status, text(name, Style{Bold: true, FG: indexed(15)})...), right, false)
 	sub := Style{FG: indexed(250)}
 	if dir != "" {

@@ -283,6 +283,11 @@ view, so that Rex scrolls it.
 - The navigator loads again when HEAD, the merge base, or the working
   tree changes (every 2 seconds). HEAD is necessary: a commit does not
   change the merge base or the tree of the working tree.
+- Commit messages: as in Gerrit, the diff of a commit (`wk diff -scope
+  commit`, without `-file`) has the file `/COMMIT_MSG` first: an added
+  file with the message only (no parent, author, or dates, as Gerrit
+  has). It has line numbers, and you can comment on its lines.
+  It does not count in the size of the commit.
 - Keys: j/k, h or esc (changes), f (files), t (mode of the pane), r, q.
 - `wk_diff` opens it from iOS (`mode=nav`).
 
@@ -866,3 +871,5 @@ To remove it from the sandbox: delete the last three lines of
   it showed the committed changes as uncommitted and not the commit (a
   commit keeps the merge base and the working tree). Its check includes
   HEAD now.
+- 2026-12-21: As in Gerrit, the diff of a commit has the commit message
+  as its first file, `/COMMIT_MSG`.
