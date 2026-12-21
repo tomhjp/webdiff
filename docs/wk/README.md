@@ -327,8 +327,12 @@ it, knowing the risks (docs/security.md, Known limits).
   pane on the phone.
 - The client ID of the app changes each time the app connects again (for
   example after it was in the background). wk keeps the app's label,
-  platform, and Tailscale node (`appRef`), and finds the new connection
-  when a call fails with `not_found` or `client_unavailable`.
+  platform, and principal (`appRef`): the Tailscale node and user, or for
+  a paired device (rex pair) the name of the pairing, which is its only
+  ID. It finds the new connection when a call fails with `not_found` or
+  `client_unavailable`. If no connection has the same principal, but
+  exactly one connected app has the same label and platform, wk uses it:
+  it is the same app on another way in (Tailscale first, rex pair after).
 - The panes that wk opens log to `$XDG_RUNTIME_DIR/wk/wk.log`.
 - Remote Control is for the whole app, for each action. Ask Superlogical
   for a list of allowed actions, or a question before each one.
@@ -882,3 +886,8 @@ To remove it from the sandbox: delete the last three lines of
   short SHA, and its lines, with its files under it. A tap on a change
   shows or hides its files. The heading row has the branch, the size,
   send, and close.
+- 2026-12-21: Fixed: after the iPhone changed from Tailscale to rex pair,
+  Remote Control stopped (`app "iPhone" (ios) is not connected`): wk
+  looked for the app's Tailscale node, and a paired device has none. wk
+  now matches a paired device by the name of its pairing, and an app that
+  changed its way in by its label and platform.

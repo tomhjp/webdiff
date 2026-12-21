@@ -368,3 +368,44 @@ func TestNavCommit(t *testing.T) {
 		t.Errorf("with a path filter: %d files", len(d.Files))
 	}
 }
+
+func TestFindApp(t *testing.T) {
+	client := func(id, label, kind, display, node string) clientInfo {
+		var cl clientInfo
+		cl.ID, cl.State = id, "connected"
+		cl.Info.Kind, cl.Info.Platform, cl.Info.Label = "app", "ios", label
+		cl.Principal.Kind, cl.Principal.Display, cl.Principal.Node = kind, display, node
+		return cl
+	}
+	tsPhone := client("c1", "iPhone", "tailscale", "me@example.com", "phone")
+	paired := client("c2", "iPhone", "paired_device", "iPhone", "")
+	otherPaired := client("c3", "iPhone", "paired_device", "Other iPhone", "")
+	ipad := client("c4", "iPad", "paired_device", "iPad", "")
+
+	app := &appRef{
+		label:    "iPhone",
+		platform: "ios",
+		who:      principalID(tsPhone),
+		known:    true,
+	}
+	for _, tt := range []struct {
+		name    string
+		clients []clientInfo
+		want    string
+	}{
+		{"same principal", []clientInfo{ipad, paired, tsPhone}, "c1"},
+		{"tailscale then rex pair", []clientInfo{ipad, paired}, "c2"},
+		{"two others with the label", []clientInfo{paired, otherPaired}, ""},
+		{"no app with the label", []clientInfo{ipad}, ""},
+	} {
+		cl, ok := findApp(app, tt.clients)
+		if got := map[bool]string{true: cl.ID}[ok]; got != tt.want {
+			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		}
+	}
+	// A paired device is the same app when it connects again.
+	app.who = principalID(paired)
+	if cl, ok := findApp(app, []clientInfo{otherPaired, paired}); !ok || cl.ID != "c2" {
+		t.Errorf("paired device again: got %q, %v", cl.ID, ok)
+	}
+}

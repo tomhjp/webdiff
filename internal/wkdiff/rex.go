@@ -183,12 +183,13 @@ func (c *rexClient) closeBlock(ctx context.Context, id string) error {
 // appRef is a Rex app, such as the iPhone. Its client ID changes each
 // time the app connects again (for example after it was in the
 // background), so appRef keeps what stays: the label, the platform, and
-// the Tailscale node of the app.
+// who the app is (principalID).
 type appRef struct {
-	mu                    sync.Mutex
-	id                    string
-	label, platform, node string
-	known                 bool // label, platform, and node are set
+	mu              sync.Mutex
+	id              string
+	label, platform string
+	who             string // principalID of the app
+	known           bool   // label, platform, and who are set
 }
 
 type clientInfo struct {
@@ -199,9 +200,47 @@ type clientInfo struct {
 		Label    string `json:"label"`
 	} `json:"info"`
 	Principal struct {
-		Node string `json:"node"`
+		Kind    string `json:"kind"`
+		Display string `json:"display"`
+		Node    string `json:"node"`
+		UserID  string `json:"user_id"`
 	} `json:"principal"`
 	State string `json:"connection_state"`
+}
+
+// principalID tells who a client is, as the server identified it: the
+// Tailscale node and user for a client on Tailscale, and the name of the
+// pairing for a paired device (rex pair), which has no other ID.
+func principalID(cl clientInfo) string {
+	p := cl.Principal
+	switch p.Kind {
+	case "tailscale":
+		return "tailscale:" + p.UserID + ":" + p.Node
+	default:
+		return p.Kind + ":" + p.Display
+	}
+}
+
+// findApp returns the connected client of the app a in clients. It is
+// the client with the same label, platform, and principal. If there is
+// none, but exactly one connected app has the same label and platform,
+// it is that app on another connection (for example, Tailscale first and
+// rex pair after), and findApp returns it.
+func findApp(a *appRef, clients []clientInfo) (clientInfo, bool) {
+	var same []clientInfo
+	for _, cl := range clients {
+		if cl.Info.Kind != "app" || cl.Info.Platform != a.platform || cl.Info.Label != a.label || cl.State != "connected" {
+			continue
+		}
+		if principalID(cl) == a.who {
+			return cl, true
+		}
+		same = append(same, cl)
+	}
+	if len(same) == 1 {
+		return same[0], true
+	}
+	return clientInfo{}, false
 }
 
 // newAppRef returns the app with a client ID, and reads what stays of it
@@ -214,7 +253,7 @@ func (c *rexClient) newAppRef(ctx context.Context, id string) *appRef {
 		Client clientInfo `json:"client"`
 	}
 	if c.call(ctx, "client.inspect", map[string]string{"client_id": id}, &reply) == nil {
-		a.label, a.platform, a.node, a.known = reply.Client.Info.Label, reply.Client.Info.Platform, reply.Client.Principal.Node, true
+		a.label, a.platform, a.who, a.known = reply.Client.Info.Label, reply.Client.Info.Platform, principalID(reply.Client), true
 	}
 	return a
 }
@@ -230,12 +269,9 @@ func (c *rexClient) refresh(ctx context.Context, a *appRef) error {
 	if err := c.call(ctx, "client.list", struct{}{}, &reply); err != nil {
 		return err
 	}
-	for _, cl := range reply.Clients {
-		if cl.Info.Kind == "app" && cl.Info.Platform == a.platform && cl.Info.Label == a.label &&
-			cl.Principal.Node == a.node && cl.State == "connected" {
-			a.id = cl.ID
-			return nil
-		}
+	if cl, ok := findApp(a, reply.Clients); ok {
+		a.id, a.who = cl.ID, principalID(cl)
+		return nil
 	}
 	return fmt.Errorf("app %q (%s) is not connected", a.label, a.platform)
 }
