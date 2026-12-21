@@ -45,6 +45,10 @@ type WorkConfig struct {
 	// Client is the Rex app to switch to the session. If it is "", it
 	// is the app that owns the pane of wk (REX_BLOCK).
 	Client string
+	// AskRepos are the names that start a session to ask questions in a
+	// repo of the code directory, and the directory of each: for example
+	// "corp" to "corp", and "oss" to "tailscale". See askWork.
+	AskRepos map[string]string
 	// Repos are the GitHub repos ("owner/repo") to use, in order, if
 	// there is no repo here, or the repo here does not have the issue or
 	// pull request of a number.
@@ -86,6 +90,10 @@ type work struct {
 	Path    string // the directory of the worktree
 	Slug    string // "<repo>-<leaf>"
 	Session string // the name of the Rex session
+	// Ask is a session to ask questions in a main repo: always a new
+	// session (number N), with no diff pane.
+	Ask bool
+	N   int
 }
 
 // ensureWorktree makes the managed worktree of branch in repo (a main
@@ -270,6 +278,62 @@ func freeBranch(repo, prefix, topic string) string {
 	return branch
 }
 
+// askWork returns the work of a session to ask questions, with no
+// worktree and no diff pane, if cfg.Name asks for one (ok is false
+// else): no name, for the main repo of dir (or the first fallback repo),
+// or a name of cfg.AskRepos, for that repo in the code directory. The
+// session is always a new one: the first free number of the main repo's
+// agent sessions (<repo>-wd, <repo>-wd2, ...), as webdiff numbers them.
+func askWork(ctx context.Context, rc *rexClient, dir string, cfg WorkConfig, out io.Writer) (w work, ok bool, err error) {
+	var repo string
+	switch name := strings.TrimSpace(cfg.Name); {
+	case name == "":
+		if repo, err = worktree.MainRepo(dir); err != nil {
+			_, repos := newRepoFinder(dir, cfg.Root).candidates(cfg.Repos)
+			if len(repos) == 0 {
+				return work{}, true, fmt.Errorf("%v, and no fallback repo (%s) is in the code directory", err, strings.Join(cfg.Repos, ", "))
+			}
+			repo = repos[0]
+		}
+	case cfg.AskRepos[name] != "":
+		repo = filepath.Join(cfg.Root, cfg.AskRepos[name])
+		if _, err := os.Stat(filepath.Join(repo, ".git")); err != nil {
+			return work{}, true, fmt.Errorf("%s: %s is not a repo", name, repo)
+		}
+	default:
+		return work{}, false, nil
+	}
+	slug := filepath.Base(repo)
+	w = work{
+		Path: repo,
+		Slug: slug,
+		Ask:  true,
+	}
+	var reply struct {
+		Sessions []struct {
+			Label string `json:"label"`
+		} `json:"sessions"`
+	}
+	if err := rc.call(ctx, "session.list", struct{}{}, &reply); err != nil {
+		return work{}, true, err
+	}
+	taken := map[string]bool{}
+	for _, s := range reply.Sessions {
+		taken[s.Label] = true
+	}
+	for n := 1; n <= worktree.MaxSessions; n++ {
+		if name := worktree.NumberedSessionName(slug, n); !taken[name] {
+			w.Session, w.N = name, n
+			break
+		}
+	}
+	if w.Session == "" {
+		return work{}, true, fmt.Errorf("%s has %d agent sessions already", slug, worktree.MaxSessions)
+	}
+	fmt.Fprintf(out, "repo:     %s (to ask questions: no worktree, no diff)\n", repo)
+	return w, true, nil
+}
+
 // WorkResult is what Work made or found.
 type WorkResult struct {
 	Branch    string `json:"branch"`
@@ -288,14 +352,22 @@ func Work(ctx context.Context, cfg WorkConfig) (WorkResult, error) {
 	if out == nil {
 		out = io.Discard
 	}
-	var wt work
-	if ref, ok := parseGHRef(cfg.Name); ok {
-		wt, err = ghWorktree(ctx, dir, ref, cfg, out)
-	} else {
-		wt, err = branchWorktree(dir, cfg, out)
+	rc := &rexClient{
+		bin: rexBin(),
 	}
+	wt, ask, err := askWork(ctx, rc, dir, cfg, out)
 	if err != nil {
 		return WorkResult{}, err
+	}
+	if !ask {
+		if ref, ok := parseGHRef(cfg.Name); ok {
+			wt, err = ghWorktree(ctx, dir, ref, cfg, out)
+		} else {
+			wt, err = branchWorktree(dir, cfg, out)
+		}
+		if err != nil {
+			return WorkResult{}, err
+		}
 	}
 	res := WorkResult{
 		Branch:  wt.Branch,
@@ -303,9 +375,6 @@ func Work(ctx context.Context, cfg WorkConfig) (WorkResult, error) {
 		Session: wt.Session,
 	}
 
-	rc := &rexClient{
-		bin: rexBin(),
-	}
 	clientID := cfg.Client
 	if clientID == "" {
 		clientID = blockOwner(ctx, rc, os.Getenv("REX_BLOCK"))
@@ -315,9 +384,11 @@ func Work(ctx context.Context, cfg WorkConfig) (WorkResult, error) {
 		app = rc.newAppRef(ctx, clientID)
 	}
 
-	res.SessionID, err = findSession(ctx, rc, wt.Session)
-	if err != nil {
-		return res, err
+	if !wt.Ask {
+		res.SessionID, err = findSession(ctx, rc, wt.Session)
+		if err != nil {
+			return res, err
+		}
 	}
 	if res.SessionID != "" {
 		fmt.Fprintf(out, "session:  %s (open already)\n", wt.Session)
@@ -351,8 +422,8 @@ func Work(ctx context.Context, cfg WorkConfig) (WorkResult, error) {
 }
 
 // openWorkSession opens the Rex session of wt: the agent in the first
-// pane, and the diff in a pane beside it that does not take the focus.
-// It returns the ID of the session.
+// pane, and (unless wt.Ask) the diff in a pane beside it that does not
+// take the focus. It returns the ID of the session.
 func openWorkSession(ctx context.Context, rc *rexClient, cfg WorkConfig, wt work, clientID string, app *appRef) (string, error) {
 	agent := strings.TrimSpace(cfg.Agent)
 	if agent == "" {
@@ -367,6 +438,13 @@ func openWorkSession(ctx context.Context, rc *rexClient, cfg WorkConfig, wt work
 	if shell == "" {
 		shell = "bash"
 	}
+	// The window label is webdiff's sessionLabel: "pi · ~/ai/corp", or
+	// "pi #2 · ~/ai/corp" for session 2.
+	label := agentName
+	if wt.N > 1 {
+		label += fmt.Sprintf(" #%d", wt.N)
+	}
+	label += " · " + tildePath(wt.Path)
 	var created struct {
 		SessionID      string `json:"session_id"`
 		InitialWindows []struct {
@@ -377,7 +455,7 @@ func openWorkSession(ctx context.Context, rc *rexClient, cfg WorkConfig, wt work
 		"label": wt.Session,
 		"initial_windows": []any{
 			map[string]any{
-				"window_label": agentName + " · " + tildePath(wt.Path),
+				"window_label": label,
 				"layout": map[string]any{
 					"block": map[string]any{
 						"flavor": "com.superlogical.terminal.shell",
@@ -399,6 +477,9 @@ func openWorkSession(ctx context.Context, rc *rexClient, cfg WorkConfig, wt work
 		return "", fmt.Errorf("rex: session.create returned no block")
 	}
 	agentBlock := created.InitialWindows[0].BlockIDs[0]
+	if wt.Ask {
+		return created.SessionID, nil
+	}
 
 	// The diff, as the wk_diff action opens it: the navigator for iOS,
 	// and the full-screen view for other apps.

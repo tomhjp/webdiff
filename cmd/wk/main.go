@@ -1,7 +1,7 @@
 // Command wk is the CLI of wk, webdiff for Rex only
 // (docs/wk/README.md).
 //
-//	wk [flags] name              start work on a branch (see workCmd)
+//	wk [flags] [name]            start work on a branch, or ask in a repo (see workCmd)
 //	wk context [dir]             print the issue and pull request of the branch, for an agent
 //	wk diff [flags] [dir]        the diff viewer
 //	wk nav [flags] [dir]         the navigator of the changes (iOS)
@@ -32,9 +32,11 @@ var wkLua string
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  wk [flags] name              start work on a branch: a worktree, and a Rex session with the agent and the diff
+  wk [flags] [name]            start work on a branch: a worktree, and a Rex session with the agent and the diff
                                name: an issue or a pull request (123, owner/repo#123, or a URL),
                                a topic (the branch tomhjp/<topic>), or a branch with a slash
+                               no name, or corp, oss, tailscale, tb (-ask-repos): a new session to
+                               ask questions in that repo (~/ai/<repo>), with no worktree and no diff
   wk context [dir]             print the issue and the pull request of the branch, for an agent
   wk diff [flags] [dir]        show the diff of a checkout in the terminal
   wk nav [flags] [dir]         the changes of the branch: commits and files, with a pane for a file
@@ -46,7 +48,8 @@ func usage() {
 
 func main() {
 	if len(os.Args) < 2 {
-		usage()
+		// No name: a session to ask questions in this repo.
+		os.Args = append(os.Args, "--")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -182,6 +185,11 @@ func navCmd(ctx context.Context, args []string) error {
 // and the diff in a pane beside it, and asks the app to show the session
 // (with Remote Control, unless -switch=false). Flags can come before or
 // after the name.
+//
+// With no name, or a name of -ask-repos (corp, oss, tailscale, tb), wk
+// opens a new session to ask questions in the main repo (~/ai/<repo>,
+// or the main repo of the current directory for no name): no worktree,
+// and no diff pane.
 func workCmd(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("wk", flag.ExitOnError)
 	fs.Usage = usage
@@ -190,6 +198,7 @@ func workCmd(ctx context.Context, args []string) error {
 	client := fs.String("client", "", "the Rex app to switch to the session (default: the app of this pane)")
 	repos := fs.String("repos", envOr("WK_REPOS", "tailscale/corp,tailscale/tailscale"), "the GitHub repos to use, in order, if there is no repo here, or it does not have the issue or pull request of a number ($WK_REPOS)")
 	root := fs.String("root", envOr("WK_ROOT", filepath.Join(home(), "ai")), "the code directory, where wk also looks for the repos ($WK_ROOT)")
+	askRepos := fs.String("ask-repos", envOr("WK_ASK_REPOS", "corp,oss=tailscale,tailscale,tb"), "the names that start a session to ask questions in a repo of the code directory, with no worktree and no diff: name, or name=directory ($WK_ASK_REPOS)")
 	switchApp := fs.Bool("switch", true, "ask the app to show the session")
 	jsonOut := fs.Bool("json", false, "print the result as JSON (the messages go to stderr)")
 	var names []string
@@ -201,8 +210,11 @@ func workCmd(ctx context.Context, args []string) error {
 		names = append(names, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
-	if len(names) != 1 {
+	if len(names) > 1 {
 		usage()
+	}
+	if len(names) == 0 {
+		names = []string{""}
 	}
 	bin, err := os.Executable()
 	if err != nil {
@@ -219,16 +231,17 @@ func workCmd(ctx context.Context, args []string) error {
 		}
 	}
 	res, err := wkdiff.Work(ctx, wkdiff.WorkConfig{
-		Name:   names[0],
-		Dir:    ".",
-		Prefix: *prefix,
-		Agent:  *agent,
-		Client: *client,
-		Repos:  repoList,
-		Root:   *root,
-		Switch: *switchApp,
-		Bin:    bin,
-		Out:    out,
+		Name:     names[0],
+		Dir:      ".",
+		Prefix:   *prefix,
+		Agent:    *agent,
+		Client:   *client,
+		Repos:    repoList,
+		AskRepos: parseAskRepos(*askRepos),
+		Root:     *root,
+		Switch:   *switchApp,
+		Bin:      bin,
+		Out:      out,
 	})
 	if err != nil {
 		return err
@@ -237,6 +250,22 @@ func workCmd(ctx context.Context, args []string) error {
 		return json.NewEncoder(os.Stdout).Encode(res)
 	}
 	return nil
+}
+
+// parseAskRepos reads -ask-repos: "corp,oss=tailscale" maps corp to the
+// directory corp, and oss to tailscale.
+func parseAskRepos(s string) map[string]string {
+	m := map[string]string{}
+	for _, item := range strings.Split(s, ",") {
+		name, dir, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok {
+			dir = name
+		}
+		if name = strings.TrimSpace(name); name != "" {
+			m[name] = strings.TrimSpace(dir)
+		}
+	}
+	return m
 }
 
 func envOr(name, def string) string {

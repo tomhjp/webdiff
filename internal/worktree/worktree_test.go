@@ -43,6 +43,11 @@ func TestSessionName(t *testing.T) {
 	if got := SessionName("corp-v1.2 x:y"); got != "corp-v1-2-x-y-wd" {
 		t.Errorf("SessionName = %q", got)
 	}
+	for n, want := range map[int]string{0: "corp-wd", 1: "corp-wd", 2: "corp-wd2", 13: "corp-wd13"} {
+		if got := NumberedSessionName("corp", n); got != want {
+			t.Errorf("NumberedSessionName(corp, %d) = %q, want %q", n, got, want)
+		}
+	}
 }
 
 // testRepos makes a remote with the branches main and tomhjp/remote, and

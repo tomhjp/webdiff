@@ -156,7 +156,7 @@ function M.setup(settings)
   rex.action{
     name = "wk_work",
     title = "wk: Start Work…",
-    description = "Open a worktree and a session for a topic, a branch, an issue, or a pull request",
+    description = "Open a worktree and a session for a topic, a branch, an issue, or a pull request; or a session to ask questions in a repo",
     category = "wk",
     keywords = "worktree branch issue pull request pr new session start work",
     args = { name = "string?", agent = "string?" },
@@ -165,12 +165,15 @@ function M.setup(settings)
       if name == nil or name == "" then
         name = rex.ui.input{
           title = "Start work",
-          placeholder = "topic, branch, issue or PR (number or URL)",
+          placeholder = "topic, branch, issue or PR; empty, corp, oss, tb: ask only",
+          confirm = "Start",
         }
       end
+      -- Cancel stops. An empty name is a session to ask questions in the
+      -- repo of the pane, with no worktree and no diff (as corp, oss,
+      -- tailscale, and tb are, in their repos).
       if name == nil then return end
       name = name:gsub("^%s+", ""):gsub("%s+$", "")
-      if name == "" then return end
       local cwd = os.getenv("HOME")
       if ctx.block_id then
         local ok, dir = pcall(cwd_of, ctx.block_id)

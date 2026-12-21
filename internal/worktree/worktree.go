@@ -31,6 +31,19 @@ func SessionName(slug string) string {
 	return strings.NewReplacer(".", "-", ":", "-", " ", "-").Replace(slug) + SessionSuffix
 }
 
+// MaxSessions is the largest number of agent sessions of one checkout.
+const MaxSessions = 20
+
+// NumberedSessionName returns the name of agent session n of the checkout
+// with slug: SessionName(slug) for n < 2, else the number after it, such
+// as "corp-wd2".
+func NumberedSessionName(slug string, n int) string {
+	if n < 2 {
+		return SessionName(slug)
+	}
+	return SessionName(slug) + strconv.Itoa(n)
+}
+
 // Leaf returns the name of the directory of the worktree of branch. It
 // removes prefix (for example "tomhjp/") first. For example, with the
 // prefix "tomhjp/", "tomhjp/fix-x" becomes "fix-x" and

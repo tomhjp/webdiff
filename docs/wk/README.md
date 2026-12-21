@@ -552,6 +552,17 @@ with a small PATH, so the action gives wk the directory of the wk binary
 `settings.path`. `settings.work_key` binds a key to it; there is no
 default key. `wk -json` prints `{branch, path, session, session_id}`.
 
+**Ask only.** With no name, or with `corp`, `oss`, `tailscale`, or `tb`
+(`-ask-repos`, `$WK_ASK_REPOS`: `name` or `name=directory`), wk opens a
+new session to ask questions in the main repo: `~/ai/<repo>` (`oss` is
+`~/ai/tailscale`), or for no name the main repo of the current directory
+(or the first fallback repo). It makes no worktree and opens no diff
+pane: you want an agent in the repo, and do not intend to make changes.
+It is always a new session, with the first free number of the repo's
+agent sessions as webdiff numbers them (`corp-wd`, `corp-wd2`, ...), and
+webdiff's window label (`pi #2 · ~/ai/corp`). In the palette, submit an
+empty name (cancel does nothing).
+
 If the session is open already, wk only switches to it. wk does not give
 pi a session ID as webdiff does, so webdiff's history shows the session
 but cannot resume the conversation. Use `pi -c` or `/resume` in the
@@ -835,3 +846,6 @@ To remove it from the sandbox: delete the last three lines of
   each time. prompt-marks now does the jump: it knows the row of each
   mark, keeps the last one, and scrolls with `client.scroll.bottom` and
   `client.scroll.lines`.
+- 2026-12-20: Ask only: `wk` with no name, or `corp`, `oss`,
+  `tailscale`, `tb`, opens a new numbered session in `~/ai/<repo>` with
+  the agent and no worktree or diff pane.

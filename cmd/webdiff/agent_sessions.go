@@ -32,7 +32,7 @@ const webdiffSessionSuffix = worktree.SessionSuffix
 
 // maxCheckoutSessions is the largest number of agent sessions that one
 // checkout can have.
-const maxCheckoutSessions = 20
+const maxCheckoutSessions = worktree.MaxSessions
 
 // checkoutSessionName returns the name of session n of the checkout at
 // repoPath. It returns the name of session 1 if n is less than 2.
