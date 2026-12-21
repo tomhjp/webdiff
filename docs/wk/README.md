@@ -280,8 +280,9 @@ view, so that Rex scrolls it.
 - **Heading row**: **Changes**, **Files** (all changes), **Send n ▸** when
   there are comments (pastes the review into the agent's pane), **✕**
   (closes the navigator and its file pane).
-- The navigator loads again when the branch or the working tree changes
-  (every 2 seconds).
+- The navigator loads again when HEAD, the merge base, or the working
+  tree changes (every 2 seconds). HEAD is necessary: a commit does not
+  change the merge base or the tree of the working tree.
 - Keys: j/k, h or esc (changes), f (files), t (mode of the pane), r, q.
 - `wk_diff` opens it from iOS (`mode=nav`).
 
@@ -861,3 +862,7 @@ To remove it from the sandbox: delete the last three lines of
   the agent and no worktree or diff pane.
 - 2026-12-21: Tap a line in the reading view to comment there: not
   possible with Rex for iOS now (Q14). Probe: `docs/wk/dev/tapprobe.py`.
+- 2026-12-21: Fixed: the navigator did not load again after a commit, so
+  it showed the committed changes as uncommitted and not the commit (a
+  commit keeps the merge base and the working tree). Its check includes
+  HEAD now.

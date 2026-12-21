@@ -2,7 +2,10 @@ package wkdiff
 
 import (
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -235,4 +238,63 @@ func TestParseInput(t *testing.T) {
 	if evs, rest := parseInput([]byte("\x1b[<0;5")); len(evs) != 0 || len(rest) == 0 {
 		t.Errorf("incomplete: %v %q", evs, rest)
 	}
+}
+
+// TestNavCommit checks that the navigator sees a commit: the
+// fingerprint changes, and the uncommitted changes go.
+func TestNavCommit(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	ctx := t.Context()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	os.WriteFile(filepath.Join(dir, "a"), []byte("a\n"), 0o644)
+	git("add", "a")
+	git("commit", "-q", "-m", "first")
+	git("checkout", "-q", "-b", "topic")
+	os.WriteFile(filepath.Join(dir, "a"), []byte("b\n"), 0o644)
+
+	repo, err := OpenRepo(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nv := &navView{
+		repo: repo,
+		cfg: NavConfig{
+			Base: "main",
+		},
+	}
+	nv.load(ctx)
+	if nv.uncommitted.Files != 1 || len(nv.commits) != 0 {
+		t.Fatalf("before the commit: uncommitted %+v, %d commits", nv.uncommitted, len(nv.commits))
+	}
+	if fp := nv.currentFingerprint(ctx); fp != nv.fingerprint {
+		t.Fatalf("fingerprint %q, want %q", fp, nv.fingerprint)
+	}
+
+	git("commit", "-q", "-am", "change a\n\nThe body,\nin two lines.")
+	if fp := nv.currentFingerprint(ctx); fp == nv.fingerprint {
+		t.Fatalf("the fingerprint did not change after a commit: %q", fp)
+	}
+	nv.load(ctx)
+	if nv.uncommitted.Files != 0 {
+		t.Errorf("after the commit: uncommitted %+v", nv.uncommitted)
+	}
+	if len(nv.commits) != 1 {
+		t.Fatalf("after the commit: %d commits", len(nv.commits))
+	}
+	c := nv.commits[0]
+	if c.Subject != "change a" || c.Stat.Files != 1 {
+		t.Errorf("commit = %+v", c)
+	}
+
 }

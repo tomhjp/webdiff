@@ -172,7 +172,7 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 			pane := nv.pane
 			go func() {
 				var r checkResult
-				r.fp, _ = nv.repo.Fingerprint(ctx, ScopeBranch, nv.cfg.Base)
+				r.fp = nv.currentFingerprint(ctx)
 				if pane != "" && nv.rc != nil {
 					r.paneGone = !nv.rc.blockExists(ctx, pane)
 				}
@@ -199,6 +199,23 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 	}
 }
 
+// currentFingerprint returns a string that changes when the changes
+// view can change: HEAD, the merge base, and the working tree. HEAD is
+// necessary because a commit changes the commits and the uncommitted
+// changes, but not the merge base or the working tree. It returns "" on
+// an error.
+func (nv *navView) currentFingerprint(ctx context.Context) string {
+	head, err := nv.repo.git(ctx, nil, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return ""
+	}
+	fp, err := nv.repo.Fingerprint(ctx, ScopeBranch, nv.cfg.Base)
+	if err != nil {
+		return ""
+	}
+	return head + " " + fp
+}
+
 // load reads the changes of the branch.
 func (nv *navView) load(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -206,6 +223,9 @@ func (nv *navView) load(ctx context.Context) {
 	nv.loadErr = nil
 	r := nv.repo
 	nv.branch, _ = r.git(ctx, nil, "rev-parse", "--abbrev-ref", "HEAD")
+	// Read HEAD before the rest. If a commit comes during the load, the
+	// next check sees a different HEAD and loads again.
+	head, _ := r.git(ctx, nil, "rev-parse", "--verify", "HEAD")
 	rg, err := r.Resolve(ctx, ScopeBranch, nv.cfg.Base)
 	if err != nil {
 		nv.loadErr = err
@@ -214,8 +234,9 @@ func (nv *navView) load(ctx context.Context) {
 	nv.baseName = strings.TrimSuffix(rg.Label, "…working tree")
 	nv.all, _ = r.DiffStat(ctx, rg)
 	base := rg.Base
-	nv.fingerprint = rg.Base + " " + rg.Target
+	nv.fingerprint = head + " " + rg.Base + " " + rg.Target
 	rg.Close()
+	nv.uncommitted = Stat{}
 	if rg, err := r.Resolve(ctx, ScopeUncommitted, ""); err == nil {
 		nv.uncommitted, _ = r.DiffStat(ctx, rg)
 		rg.Close()
