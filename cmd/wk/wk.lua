@@ -210,6 +210,39 @@ function M.setup(settings)
     end,
   }
 
+  -- wk_prompt_previous and wk_prompt_next scroll to the previous or the
+  -- next prompt mark (OSC 133 A). pi marks each user and assistant
+  -- message. In the scrollback (pi in its regular mode), the app does
+  -- the jump, with no Remote Control because a person ran the action. A
+  -- program on the alternate screen (pi in fullscreen mode) draws its
+  -- own transcript, so the action sends it args.key instead: pi binds the
+  -- same keys to its own jump (tui.altScreen.previousPrompt and
+  -- nextPrompt in ~/.pi/agent/keybindings.json).
+  local function prompt_action(name, title, client_action, key)
+    rex.action{
+      name = name,
+      title = title,
+      category = "wk",
+      keywords = "prompt message jump scroll pi agent",
+      args = { key = "string?" },
+      run = function(ctx, args)
+        if ctx.block_id then
+          local m = rex.block.call(TERM, "modes", { block_id = ctx.block_id })
+          if m and m.screen == "alternate" then
+            must(rex.block.call(TERM, "input", {
+              block_id = ctx.block_id,
+              parts = { { key = args.key or key } },
+            }))
+            return
+          end
+        end
+        queue(client_action)
+      end,
+    }
+  end
+  prompt_action("wk_prompt_previous", "wk: Previous Prompt", "client.prompt.previous", "ctrl+shift+up")
+  prompt_action("wk_prompt_next", "wk: Next Prompt", "client.prompt.next", "ctrl+shift+down")
+
   rex.action{
     name = "wk_diff_files",
     title = "wk: Go to File in Diff",
@@ -298,6 +331,16 @@ function M.setup(settings)
 
   if key then rex.bind(key, "wk_diff") end
   if settings.work_key then rex.bind(settings.work_key, "wk_work") end
+
+  -- Keys for the previous and the next prompt, for the key bar of Rex
+  -- for iOS (Settings › Keyboard › Shortcut Groups: function keys).
+  -- prompt_keys = false turns them off.
+  local pk = settings.prompt_keys
+  if pk == nil then pk = { previous = "f1", next = "f2" } end
+  if pk then
+    if pk.previous then rex.bind(pk.previous, "wk_prompt_previous", { key = pk.previous }) end
+    if pk.next then rex.bind(pk.next, "wk_prompt_next", { key = pk.next }) end
+  end
 end
 
 return M

@@ -36,5 +36,6 @@ workstation in milestone 2. `deploy/install.sh` sets up both
 | `skills/` | The agent skill for review comments |
 | `agent-footer/` | The footer of pi and the status line of Claude Code: git stats, cost, context, model ([README](agent-footer/README.md)) |
 | `agent-context/` | Gives pi and Claude Code the issue or pull request of the branch, from `wk context` ([README](agent-context/README.md)) |
+| `prompt-marks/` | pi extension: F1/F2 jump between your prompts and the final answers, also in regular mode in Rex ([README](prompt-marks/README.md)) |
 | `cmd/wk/`, `internal/wkdiff/` | `wk`: diff viewers in the terminal (full-screen on the Mac, Rex scrollback on iOS) and Rex Lua actions ([docs/wk](docs/wk/README.md)) |
 | `docs/` | The docs ([index](docs/README.md)) |

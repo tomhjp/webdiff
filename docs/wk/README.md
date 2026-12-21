@@ -450,7 +450,7 @@ Most of webdiff's terminal page is in Rex already:
 | webdiff feature | In Rex |
 |---|---|
 | Jump to bottom | `client.scroll.bottom` (cmd+end) |
-| Prev / next message | `client.prompt.previous/next`, if pi keeps its OSC 133 marks (pi fullscreen mode, or a pi-tui patch for regular mode) |
+| Prev / next message | F1 / F2, or **wk: Previous Prompt** / **wk: Next Prompt** ([below](#previous-and-next-prompt)) |
 | Attach a file | Insert File / Insert Photo (`pane.insert_file`) |
 | Message box | iOS Compose Input (`client.composer.open`) |
 | Working/done status | OSC 7501 (pi has it): tab dots, notifications |
@@ -577,6 +577,37 @@ the Claude Code hook in `agent-context/` give the text to the agent when
 it starts (pi: before each run, in a `<branch_context>` section of the
 system prompt). Tested: pi and Claude Code in a new worktree for an
 issue both said which issue it was, and the trailer.
+
+## Previous and next prompt
+
+pi marks each user message and each assistant message with OSC 133 `A`.
+In fullscreen mode pi draws its own transcript and jumps between the marks
+itself. In regular mode pi takes the marks out (Rex drops the "working"
+status at a prompt mark), so the app has nothing to jump to. The pi
+extension in `prompt-marks/` puts the marks back on the user messages
+and the final answers,
+keeps the status, and binds F1 and F2 in pi to the jump in both modes
+(prompt-marks/README.md).
+
+The actions `wk_prompt_previous` and `wk_prompt_next` (**wk: Previous
+Prompt**, **wk: Next Prompt**) do the jump from the command palette: on
+the primary screen they queue the app's jump (no Remote Control: a person
+ran the action), and on the alternate screen they send `args.key` to the
+program. `wk.lua` binds F1 and F2 to them (`prompt_keys`, or `false`), for
+a keyboard that goes through the keymap.
+
+- Q10 answered (2026-12-20): the keys of the iOS key bar go to the
+  program, not to the Rex keymap (F1 printed `^[OP` in a pane that does
+  not read its input). So on iOS the key bar's F1 and F2 reach pi, and
+  the extension asks the app to jump (`client.perform`, which needs
+  Remote Control).
+- Tested on iOS: the palette jump goes to `133;A` and `133;P` marks, and
+  skips secondary marks (`k=s`). Only the secondary marks keep the
+  "working" status, so the extension sends the status again after each
+  mark.
+- A Lua key handler (`rex.bind(key, fn)`) cannot queue client actions
+  ("a key handler cannot queue client actions"), so the keys are bound
+  to actions, not to functions.
 
 ## The wk CLI (planned)
 
@@ -786,3 +817,21 @@ To remove it from the sandbox: delete the last three lines of
 - 2026-12-20: **wk: Start Work…** in the command palette (`wk_work`): it
   switches the app with `rex.client.queue`, so it needs no Remote
   Control.
+- 2026-12-20: F1 and F2 (and **wk: Previous Prompt** / **wk: Next
+  Prompt**) jump between pi's messages: the app's prompt jump in pi's
+  regular mode, pi's own jump in fullscreen mode
+  (`~/.pi/agent/keybindings.json`).
+- 2026-12-20: In pi's regular mode neither F1 nor the palette jumped: pi
+  takes the prompt marks out. The iOS key bar sends F1 to the program, not
+  to the Rex keymap. Added `prompt-marks/`, a pi extension that puts marks
+  on the user messages again (`133;A;aid=pi`), sends the status again
+  after each mark, and does F1 and F2 in pi (the app's jump with Remote
+  Control in regular mode, pi's jump in fullscreen mode).
+- 2026-12-20: Tested on iOS: F1 in the key bar jumps to the previous
+  prompt in pi's regular mode. prompt-marks also marks the final answer of
+  each turn, so the jumps go prompt, answer, prompt, answer.
+- 2026-12-20: F1 from the key bar always went to the same prompt: a key
+  press scrolls the app to the bottom, so the app's jump starts there
+  each time. prompt-marks now does the jump: it knows the row of each
+  mark, keeps the last one, and scrolls with `client.scroll.bottom` and
+  `client.scroll.lines`.
