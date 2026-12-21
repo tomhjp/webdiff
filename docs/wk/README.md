@@ -681,7 +681,17 @@ a keyboard that goes through the keymap.
   when new rows come at the end?
 - Q14. Does a tap in a pane with mouse reporting come to the program as a
   click, and does it open the on-screen keyboard? (Settings › Keyboard ›
-  Open Keyboard Manually stops that.)
+  Open Keyboard Manually stops that.) Answer (2026-12-21,
+  `docs/wk/dev/tapprobe.py`): with modes 1000 and 1006 on, a swipe comes
+  as wheel events (`CSI < 64` and `65`) and the app does not scroll the
+  scrollback at all; no tap came as a click. Without mouse reporting, a
+  tap, a long-press selection, and Copy sent nothing to the server (no
+  `selection_copied`, no `url_clicked`): the iOS app selects in the app.
+  `client.inspect` has no scroll position either. So the reading view
+  cannot learn which line you tapped, and "tap a line to comment" needs a
+  Rex feature: a tap on a link that sends `url_clicked` on iOS (the
+  gutter links of the plan above would then work), or the row of the
+  view in `client.inspect` or the action's context.
 - Q15. In the full-screen view on iOS: how many wheel steps does a swipe
   send, is there momentum, and how much does the row-by-row scrolling and
   the round trip bother you?
@@ -849,3 +859,5 @@ To remove it from the sandbox: delete the last three lines of
 - 2026-12-20: Ask only: `wk` with no name, or `corp`, `oss`,
   `tailscale`, `tb`, opens a new numbered session in `~/ai/<repo>` with
   the agent and no worktree or diff pane.
+- 2026-12-21: Tap a line in the reading view to comment there: not
+  possible with Rex for iOS now (Q14). Probe: `docs/wk/dev/tapprobe.py`.
