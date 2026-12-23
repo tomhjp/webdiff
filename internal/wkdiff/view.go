@@ -58,6 +58,9 @@ type Config struct {
 	// on in the app, the scrollback view asks it to scroll to the top
 	// (or to Focus) after each render.
 	Client string
+	// Restart gets a value when the view must start again with a new
+	// binary (restart.go). View then returns a *RestartError.
+	Restart <-chan os.Signal
 }
 
 // Request is what the navigator asks a file pane to show
@@ -261,6 +264,12 @@ func (v *viewer) run(ctx context.Context) error {
 		if err != nil || next == "" {
 			return err
 		}
+		if next == "restart" {
+			v.cfg.Log.Printf("restart (%s)", RestartMarker)
+			return &RestartError{
+				Flags: v.restartFlags(ctx, tui),
+			}
+		}
 		tui = next == "tui"
 	}
 }
@@ -326,7 +335,7 @@ func (v *viewer) compute(ctx context.Context) error {
 }
 
 // interactive is the scrollback view. It returns "tui" to switch to the
-// full-screen view, or "" to quit.
+// full-screen view, "restart" to start a new binary, or "" to quit.
 func (v *viewer) interactive(ctx context.Context) (string, error) {
 	// Hide the cursor, and turn off autowrap so that a row that is too
 	// wide (a width that we measured wrong) cannot take two rows.
@@ -350,6 +359,8 @@ func (v *viewer) interactive(ctx context.Context) (string, error) {
 		select {
 		case <-ctx.Done():
 			return "", nil
+		case <-v.cfg.Restart:
+			return "restart", nil
 		case b, ok := <-v.in:
 			if !ok {
 				return "", nil

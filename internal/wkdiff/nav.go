@@ -31,7 +31,13 @@ type NavConfig struct {
 	// Background keeps the navigator from showing itself when it
 	// starts, for a pane that opens beside the pane that you use.
 	Background bool
-	Log        func(format string, args ...any)
+	// Restart gets a value when the navigator must start again with a
+	// new binary (restart.go). Nav then returns a *RestartError.
+	Restart <-chan os.Signal
+	// Restore is the state from the process before a restart (JSON of
+	// navRestore), or "".
+	Restore string
+	Log     func(format string, args ...any)
 }
 
 const filePaneLabel = "wk-file"
@@ -108,6 +114,7 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 		return err
 	}
 	nv := newNavView(cfg, repo)
+	nv.restore(cfg.Restore)
 	nv.rc, _ = newRexClient()
 	if nv.rc != nil && cfg.Client != "" {
 		nv.app = nv.rc.newAppRef(ctx, cfg.Client)
@@ -119,9 +126,11 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 	}
 	nv.t = t
 	fmt.Fprint(t.out, "\x1b]2;changes "+visibleText(repo.Name)+"\x07")
+	restarting := false
 	defer func() {
 		t.close()
-		if nv.pane != "" && nv.rc != nil {
+		// After a restart, the new process uses the file pane.
+		if nv.pane != "" && nv.rc != nil && !restarting {
 			nv.rc.closeBlock(context.Background(), nv.pane)
 		}
 	}()
@@ -146,6 +155,12 @@ func Nav(ctx context.Context, cfg NavConfig) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-cfg.Restart:
+			restarting = true
+			cfg.Log("restart (%s)", RestartMarker)
+			return &RestartError{
+				Flags: nv.restartFlags(ctx),
+			}
 		case ev, ok := <-t.inputs:
 			if !ok {
 				return nil

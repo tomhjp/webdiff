@@ -13,13 +13,16 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -53,12 +56,17 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	// SIGUSR1 asks wk diff and wk nav to start again with the binary
+	// that is on disk now (deploy/restart-wk.sh). Take it from the
+	// start, so that it does not stop the process.
+	restart := make(chan os.Signal, 1)
+	signal.Notify(restart, syscall.SIGUSR1)
 	var err error
 	switch os.Args[1] {
 	case "diff":
-		err = diffCmd(ctx, os.Args[2:])
+		err = diffCmd(ctx, os.Args[2:], restart)
 	case "nav":
-		err = navCmd(ctx, os.Args[2:])
+		err = navCmd(ctx, os.Args[2:], restart)
 	case "diff-index":
 		err = diffIndexCmd(os.Args[2:])
 	case "rex-lua":
@@ -76,7 +84,7 @@ func main() {
 	}
 }
 
-func diffCmd(ctx context.Context, args []string) error {
+func diffCmd(ctx context.Context, args []string, restart <-chan os.Signal) error {
 	fs := flag.NewFlagSet("diff", flag.ExitOnError)
 	scope := fs.String("scope", "uncommitted", "uncommitted, branch, or commit")
 	base := fs.String("base", "", "base of the branch scope (default: the default branch)")
@@ -115,7 +123,7 @@ func diffCmd(ctx context.Context, args []string) error {
 	} else if *client != "" {
 		logger = defaultLog("diff")
 	}
-	return wkdiff.View(ctx, wkdiff.Config{
+	err = wkdiff.View(ctx, wkdiff.Config{
 		Dir:      dir,
 		Scope:    sc,
 		Base:     *base,
@@ -133,7 +141,9 @@ func diffCmd(ctx context.Context, args []string) error {
 		Focus:    *focus,
 		Client:   *client,
 		Wheel:    *wheel,
+		Restart:  restart,
 	})
+	return reexec(err, "diff", fs)
 }
 
 func diffIndexCmd(args []string) error {
@@ -152,26 +162,71 @@ func diffIndexCmd(args []string) error {
 	return err
 }
 
-func navCmd(ctx context.Context, args []string) error {
+func navCmd(ctx context.Context, args []string, restart <-chan os.Signal) error {
 	fs := flag.NewFlagSet("nav", flag.ExitOnError)
 	base := fs.String("base", "", "the base branch (default: the default branch)")
 	agent := fs.String("agent", "", "Rex block of the agent that gets the comments")
 	client := fs.String("client", "", "the Rex app that opened the navigator: with Remote Control, wk shows the panes it opens")
 	background := fs.Bool("background", false, "do not show the navigator when it starts")
+	restore := fs.String("restore", "", "the state of the navigator before a restart (from wk itself)")
 	fs.Parse(args)
 	dir := "."
 	if fs.NArg() > 0 {
 		dir = fs.Arg(0)
 	}
 	logger := defaultLog("nav")
-	return wkdiff.Nav(ctx, wkdiff.NavConfig{
+	err := wkdiff.Nav(ctx, wkdiff.NavConfig{
 		Dir:        dir,
 		Base:       *base,
 		Agent:      *agent,
 		Client:     *client,
 		Background: *background,
+		Restart:    restart,
+		Restore:    *restore,
 		Log:        logger.Printf,
 	})
+	return reexec(err, "nav", fs)
+}
+
+// reexec starts the binary that is on disk now in place of this process
+// (exec), if err is a *wkdiff.RestartError. The new process gets the
+// flags that the user set in fs, with the values of the error in their
+// place, and the same arguments. Else reexec returns err.
+func reexec(err error, sub string, fs *flag.FlagSet) error {
+	var re *wkdiff.RestartError
+	if !errors.As(err, &re) {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	argv := restartArgv(exe, sub, fs, re.Flags)
+	defaultLog(sub).Printf("%s: exec %q", wkdiff.RestartMarker, argv)
+	return syscall.Exec(exe, argv, os.Environ())
+}
+
+// restartArgv returns the argv of reexec. It sets each flag one time, so
+// that the argv does not grow at each restart.
+func restartArgv(exe, sub string, fs *flag.FlagSet, flags map[string]string) []string {
+	vals := map[string]string{}
+	fs.Visit(func(f *flag.Flag) {
+		vals[f.Name] = f.Value.String()
+	})
+	for k, v := range flags {
+		if fs.Lookup(k) != nil {
+			vals[k] = v
+		}
+	}
+	argv := []string{exe, sub}
+	for _, k := range slices.Sorted(maps.Keys(vals)) {
+		argv = append(argv, "-"+k+"="+vals[k])
+	}
+	if fs.NArg() > 0 {
+		argv = append(argv, "--")
+		argv = append(argv, fs.Args()...)
+	}
+	return argv
 }
 
 // workCmd starts work on a branch, as the "+ worktree" of webdiff does.

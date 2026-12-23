@@ -1,6 +1,7 @@
 package wkdiff
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -444,5 +445,31 @@ func TestLoadRequestClient(t *testing.T) {
 	}
 	if v.cfg.Client != "client:new" {
 		t.Errorf("Client = %q, want client:new", v.cfg.Client)
+	}
+}
+
+// A restart of the navigator keeps the file pane and the open changes.
+func TestNavRestore(t *testing.T) {
+	newNav := func() *navView {
+		return &navView{
+			expanded: map[string]bool{},
+			seen:     map[string]bool{},
+		}
+	}
+	nv := newNav()
+	nv.pane, nv.paneMode, nv.paneKey, nv.paneFile = "block:p", "comment", "abc", "a.go"
+	nv.offset = 4
+	nv.expanded["abc"], nv.expanded["def"] = true, false
+	f := nv.restartFlags(context.Background())
+	if f["background"] != "true" {
+		t.Errorf("background = %q, want true", f["background"])
+	}
+	nv2 := newNav()
+	nv2.restore(f["restore"])
+	if nv2.pane != "block:p" || nv2.paneMode != "comment" || nv2.paneKey != "abc" || nv2.paneFile != "a.go" || nv2.offset != 4 {
+		t.Errorf("restored pane %q %q %q %q, offset %d", nv2.pane, nv2.paneMode, nv2.paneKey, nv2.paneFile, nv2.offset)
+	}
+	if !nv2.expanded["abc"] || nv2.expanded["def"] || !nv2.seen["def"] {
+		t.Errorf("restored expanded %v, seen %v", nv2.expanded, nv2.seen)
 	}
 }

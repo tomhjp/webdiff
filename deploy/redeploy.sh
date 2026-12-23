@@ -11,3 +11,7 @@ write_units
 systemctl --user restart "${units[@]}"
 sleep 2
 status
+echo
+# wk is not a service: install it, and start again the wk panes that run
+# an older binary.
+"$(dirname "$0")/restart-wk.sh"

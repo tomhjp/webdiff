@@ -758,8 +758,11 @@ dropped.
 On the sandbox (for iOS, or a Mac in a sandbox session):
 
 1. The binary is `~/go/bin/wk`, and the Lua is in `~/.config/rex`. To
-   update them: `go install ./cmd/wk && wk rex-lua >
-   ~/.config/rex/wk.lua && rex config reload`.
+   update them: `deploy/restart-wk.sh && wk rex-lua >
+   ~/.config/rex/wk.lua && rex config reload`. `restart-wk.sh` installs
+   wk, and sends SIGUSR1 to each `wk diff` and `wk nav` of an older
+   binary. They start the new binary in their place (exec), in the same
+   pane, with the same view.
 2. Run **wk: Start Work…** from the command palette, and give a topic,
    a branch, or an issue or a pull request (a number or a URL).
 3. In a pane of a checkout, run **wk: Open Diff** from the command

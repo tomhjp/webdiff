@@ -44,5 +44,9 @@ When a feature or change is complete, always redeploy by running
 gives `wdd` the cap_net_bind_service capability (for ports 443 and 80), and
 restarts the `webdiff` and `wdd` user services.
 
+After a change to wk (`cmd/wk`, `internal/wkdiff`), run
+`deploy/restart-wk.sh` (redeploy.sh also runs it). It installs `wk` and
+starts the open `wk diff` and `wk nav` panes again with the new binary.
+
 See `deploy/README.md` for one-time setup (`deploy/install.sh`), the config,
 the systemd units, and prerequisites.

@@ -70,7 +70,7 @@ func emitRow(w int, cs []cell, fill *Color) string {
 }
 
 // runTUI is the full-screen view. It returns "scroll" to switch to the
-// scrollback view, or "" to quit.
+// scrollback view, "restart" to start a new binary, or "" to quit.
 func (v *viewer) runTUI(ctx context.Context) (string, error) {
 	t := newTUI(v.in)
 	tv := &tuiView{
@@ -105,6 +105,8 @@ func (v *viewer) runTUI(ctx context.Context) (string, error) {
 		select {
 		case <-ctx.Done():
 			return "", nil
+		case <-v.cfg.Restart:
+			return "restart", nil
 		case ev, ok := <-t.inputs:
 			if !ok {
 				return "", nil

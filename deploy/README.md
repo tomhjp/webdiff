@@ -42,6 +42,19 @@ deploy/redeploy.sh
 
 It builds both binaries from the checkout, writes the units again from the
 config, and restarts both services. Run it also after a change of the config.
+At the end it runs `deploy/restart-wk.sh`.
+
+## wk
+
+```
+deploy/restart-wk.sh
+```
+
+It installs `wk` (`go install ./cmd/wk`, to `~/go/bin`), and starts each
+`wk diff` and `wk nav` that runs an older binary again, in the same Rex
+pane, with the same view (`internal/wkdiff/restart.go`). Run it after each
+change to wk. A wk from before the restart support does not restart: the
+script tells you which panes to close and open again.
 
 ## Logs
 
