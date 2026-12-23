@@ -214,7 +214,7 @@ func TestWrapCells(t *testing.T) {
 }
 
 func TestParseInput(t *testing.T) {
-	in := []byte("a\x1b[<0;5;2M\x1b[<0;5;2m\x1b[<65;1;1M\x1b[200~x\ny\x1b[201~\r\x7f\x1b[A日")
+	in := []byte("a\x1b[<0;5;2M\x1b[<0;5;2m\x1b[<65;1;1M\x1b[200~x\ny\x1b[201~\r\x7f\x1b[A日\x1b[H\x1b[4~\x0e\x10")
 	evs, rest := parseInput(in)
 	if len(rest) != 0 {
 		t.Fatalf("rest %q", rest)
@@ -232,7 +232,7 @@ func TestParseInput(t *testing.T) {
 			got = append(got, "paste:"+e.text)
 		}
 	}
-	want := "key:a tap:4,1 wheel:1 paste:x\ny key:enter key:backspace key:up key:日"
+	want := "key:a tap:4,1 wheel:1 paste:x\ny key:enter key:backspace key:up key:日 key:home key:end key:ctrl+n key:ctrl+p"
 	if strings.Join(got, " ") != want {
 		t.Errorf("got  %q\nwant %q", strings.Join(got, " "), want)
 	}

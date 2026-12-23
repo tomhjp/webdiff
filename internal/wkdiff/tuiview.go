@@ -25,10 +25,14 @@ type tuiView struct {
 	offset int // the first row of the diff in the body
 	view   string
 	folded map[string]bool
-	cOff   int // the first row of the comment list
-	msg    string
+	// foldSeen has the files that got their first fold state: a test
+	// file is folded at first (isTestFile).
+	foldSeen map[string]bool
+	cOff     int // the first row of the comment list
+	msg      string
 
 	compose *composer
+	picker  *picker // the fuzzy finder, if it is open (picker.go)
 
 	// What the screen shows now, so that a scroll only moves rows.
 	drawnValid  bool
@@ -74,10 +78,11 @@ func emitRow(w int, cs []cell, fill *Color) string {
 func (v *viewer) runTUI(ctx context.Context) (string, error) {
 	t := newTUI(v.in)
 	tv := &tuiView{
-		v:      v,
-		t:      t,
-		view:   viewDiff,
-		folded: map[string]bool{},
+		v:        v,
+		t:        t,
+		view:     viewDiff,
+		folded:   map[string]bool{},
+		foldSeen: map[string]bool{},
 	}
 	// Turn off autowrap, so that a row that we measured too wide cannot
 	// take two rows.
@@ -178,6 +183,14 @@ func (tv *tuiView) layout() {
 		}
 		return
 	}
+	for _, f := range v.diff.Files {
+		if !tv.foldSeen[f.Path] {
+			tv.foldSeen[f.Path] = true
+			if isTestFile(f.Path) {
+				tv.folded[f.Path] = true
+			}
+		}
+	}
 	tv.rows, tv.idx = Render(v.diff, v.meta, w, v.layoutFor(w), RenderOptions{
 		Comments:  v.commentMap(),
 		Folded:    tv.folded,
@@ -233,10 +246,15 @@ func (tv *tuiView) relayout(y int) {
 }
 
 // focus puts the heading of the file of Config.Focus at the top of the
-// body, or the top of the diff if there is no focus.
+// body, or the top of the diff if there is no focus. It opens the file
+// if it is folded.
 func (tv *tuiView) focus() {
 	tv.offset = 0
 	if f := tv.v.focusFile(); f >= 0 && f < len(tv.idx.Files) {
+		if tv.folded[tv.v.diff.Files[f].Path] {
+			delete(tv.folded, tv.v.diff.Files[f].Path)
+			tv.layout()
+		}
 		tv.offset = tv.idx.Files[f].Row
 	}
 	tv.clamp()
@@ -305,6 +323,11 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		return "", false
 	case inWheel:
 		step := max(v.cfg.Wheel, 1)
+		if tv.picker != nil {
+			tv.picker.move(ev.dy*step, tv.pickerH())
+			tv.dirty = true
+			return "", false
+		}
 		if tv.view == viewComments {
 			tv.cOff += ev.dy * step
 			tv.dirty = true
@@ -314,12 +337,24 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		}
 		return "", false
 	case inPaste:
+		if p := tv.picker; p != nil {
+			p.query = append(p.query, []rune(strings.ReplaceAll(ev.text, "\n", " "))...)
+			p.filter()
+			tv.dirty = true
+			return "", false
+		}
 		if tv.compose != nil {
 			tv.compose.buf = append(tv.compose.buf, []rune(ev.text)...)
 			tv.dirty = true
 		}
 		return "", false
 	case inTap:
+		if tv.picker != nil && ev.y > 0 {
+			tv.pickerTap(ev.y)
+			return "", false
+		}
+		// A tap on the heading row closes the finder.
+		tv.picker = nil
 		if tv.tap(ctx, ev.x, ev.y) == "read" {
 			return "scroll", true
 		}
@@ -327,6 +362,10 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 	}
 
 	// A key.
+	if tv.picker != nil {
+		tv.pickerKey(ev.key)
+		return "", false
+	}
 	if tv.compose != nil {
 		c := tv.compose
 		tv.dirty = true
@@ -361,10 +400,16 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 	switch ev.key {
 	case "q", "ctrl+c":
 		return "", true
-	case "t", "R":
-		// t switches; R (from the navigator) asks for the scrollback
+	case "T", "R":
+		// T switches; R (from the navigator) asks for the scrollback
 		// view (read), and C for this view (comment).
 		return "scroll", true
+	case "g":
+		tv.openPicker(pickFile)
+	case "f":
+		tv.openPicker(pickLine)
+	case "t":
+		tv.openPicker(pickFold)
 	case "o":
 		ok, same := v.loadRequest()
 		if !ok {
@@ -396,19 +441,19 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		move(tv.bodyH() - 1)
 	case "pgup":
 		move(-(tv.bodyH() - 1))
-	case "g":
+	case "home":
 		tv.offset, tv.cOff = 0, 0
 		tv.dirty = true
-	case "G":
+	case "G", "end":
 		tv.offset = len(tv.rows)
 		tv.clamp()
 	case "]":
 		tv.jumpNext(true, 1)
 	case "[":
 		tv.jumpNext(true, -1)
-	case "f":
+	case "}":
 		tv.jumpNext(false, 1)
-	case "F":
+	case "{":
 		tv.jumpNext(false, -1)
 	case "tab":
 		if tv.view == viewDiff {
@@ -437,6 +482,15 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		tv.relayout(-1)
 	}
 	return "", false
+}
+
+// openPicker opens the fuzzy finder of kind over the diff.
+func (tv *tuiView) openPicker(kind pickKind) {
+	if tv.v.diff == nil {
+		return
+	}
+	tv.setView(viewDiff)
+	tv.picker = tv.newPicker(kind)
 }
 
 func (tv *tuiView) setView(view string) {
@@ -817,7 +871,7 @@ func (tv *tuiView) frame() {
 	// so it is always on the screen (a sticky heading). It is not in the
 	// scroll region.
 	delta := tv.offset - tv.drawnOffset
-	scrollOnly := tv.view == viewDiff && !tv.dirty && tv.drawnValid &&
+	scrollOnly := tv.view == viewDiff && tv.picker == nil && !tv.dirty && tv.drawnValid &&
 		tv.drawnGen == tv.gen && tv.drawnBodyH == bodyH && delta != 0 && abs(delta) < bodyH-1
 	switch {
 	case scrollOnly:
@@ -839,7 +893,11 @@ func (tv *tuiView) frame() {
 		}
 		put(1, tv.topRow())
 	case tv.dirty || delta != 0 || !tv.drawnValid || tv.drawnBodyH != bodyH || tv.drawnGen != tv.gen:
-		if tv.view == viewComments {
+		if tv.picker != nil {
+			for y, row := range tv.pickerRows() {
+				put(1+y, row)
+			}
+		} else if tv.view == viewComments {
 			list := tv.commentList()
 			tv.cOff = max(0, min(tv.cOff, len(list)-bodyH))
 			for y := 0; y < bodyH; y++ {

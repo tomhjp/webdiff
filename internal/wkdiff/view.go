@@ -423,8 +423,9 @@ func (v *viewer) key(ctx context.Context, b []byte) string {
 		switch c {
 		case 'q', 0x03:
 			return "quit"
-		case 't', 'C':
-			// t switches; C (from the navigator) asks for the
+		case 't', 'T', 'C':
+			// t or T switches (T as in the full-screen view, where t
+			// folds files); C (from the navigator) asks for the
 			// full-screen view (comment), and R for this view (read).
 			return "tui"
 		case 'o':

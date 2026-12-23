@@ -392,8 +392,27 @@ to feel how much row-by-row scrolling over the network costs.
   inputs that are already here go into one frame. A frame that only
   scrolls moves the rows with a scroll region (DECSTBM and SU/SD) and
   draws only the new rows, in one synchronized update (mode 2026).
-- **Keys**: j/k, ctrl+d/u, space/pgup/pgdown, g/G, ]/[ (change), f/F
-  (file), tab (view), z (fold all), r, u/b/c (scope), l (layout), q.
+- **Keys**: j/k, ctrl+d/u, space/pgup/pgdown, home/end (or G), ]/[
+  (change), }/{ (file), tab (view), z (fold all), T (the scrollback
+  view), r, u/b/c (scope), l (layout), q.
+- **Test files are folded at first**: Go tests, `.test.*` and `.spec.*`
+  files, Python `test_*.py`, and files in `testdata`, `test`, `tests`, and
+  `__tests__` directories (`isTestFile`). A file that you open stays open
+  when the diff renders again. The file that the navigator asks for
+  (`-focus`) opens.
+- **Fuzzy finders** (`picker.go`): a query row and the matches in place of
+  the body, as in fzf. Each word of the query must be in the text with its
+  letters in order; a word with an upper case letter matches the case.
+  Matches with letters side by side and at the start of words come first.
+  Type to filter, up/down (ctrl+p/n, tab) to select, return to act, esc
+  to close. A tap on a match acts on it.
+  - **g**: the files. Return opens the file and puts its heading at the
+    top.
+  - **f**: the lines of the diff (added, removed, and context), with the
+    file and the line number. Return opens the file and shows the line.
+  - **t**: the files, with ▸ for a folded file. Return folds all the files
+    that match, or opens them if they are all folded. For example `t`,
+    `test`, return opens all the test files.
 - `wk_diff` opens this view from the Mac, and the scrollback view from
   iOS (`mode=` and `settings.mode` change it).
 - For the Mac it must run on the Mac, on a local mirror (phase 2), and

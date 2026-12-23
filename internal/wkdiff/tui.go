@@ -246,8 +246,16 @@ func parseInput(b []byte) ([]input, []byte) {
 				key("right")
 			case 'D':
 				key("left")
+			case 'H':
+				key("home")
+			case 'F':
+				key("end")
 			case '~':
 				switch params {
+				case "1", "7":
+					key("home")
+				case "4", "8":
+					key("end")
 				case "5":
 					key("pgup")
 				case "6":
@@ -270,6 +278,12 @@ func parseInput(b []byte) ([]input, []byte) {
 			b = b[1:]
 		case c == 0x04:
 			key("ctrl+d")
+			b = b[1:]
+		case c == 0x0e:
+			key("ctrl+n")
+			b = b[1:]
+		case c == 0x10:
+			key("ctrl+p")
 			b = b[1:]
 		case c == '\t':
 			key("tab")
