@@ -612,6 +612,10 @@ func (nv *navView) open(ctx context.Context, c navChange, f *File) {
 		Base:   nv.cfg.Base,
 		Commit: c.commit,
 		Focus:  f.Path,
+		// The client ID of the app changes when it connects again, so
+		// the pane gets the ID of now, not cfg.Client. With an ID that
+		// is gone, the pane cannot find the app, and cannot scroll.
+		Client: nv.rc.currentID(ctx, nv.app),
 	}
 	if nv.pane != "" && nv.rc.blockExists(ctx, nv.pane) {
 		b, _ := json.Marshal(req)
@@ -644,8 +648,8 @@ func (nv *navView) open(ctx context.Context, c navChange, f *File) {
 	if nv.cfg.Agent != "" {
 		argv = append(argv, "-agent", nv.cfg.Agent)
 	}
-	if nv.cfg.Client != "" {
-		argv = append(argv, "-client", nv.cfg.Client)
+	if req.Client != "" {
+		argv = append(argv, "-client", req.Client)
 	}
 	// A narrow pane (a phone) puts the file below the list.
 	down := nv.t.w < MobileBelow

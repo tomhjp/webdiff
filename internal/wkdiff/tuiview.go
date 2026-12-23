@@ -368,6 +368,7 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		if !ok {
 			break
 		}
+		v.updateApp(ctx)
 		tv.compose = nil
 		if !same {
 			v.comments = v.store.load()

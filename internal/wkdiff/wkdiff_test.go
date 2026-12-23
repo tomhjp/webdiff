@@ -409,3 +409,40 @@ func TestFindApp(t *testing.T) {
 		t.Errorf("paired device again: got %q, %v", cl.ID, ok)
 	}
 }
+
+// The navigator gives the client ID of the app now in each request, so
+// that a pane that got an old ID can scroll.
+func TestLoadRequestClient(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("REX_BLOCK", "block:test")
+	p := RequestPath("block:test")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v := &viewer{
+		cfg: Config{
+			Client: "client:old",
+		},
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"scope":"commit","commit":"abc","focus":"a.go","client":"client:new"}`)
+	if ok, _ := v.loadRequest(); !ok {
+		t.Fatal("no request")
+	}
+	if v.cfg.Client != "client:new" {
+		t.Errorf("Client = %q, want client:new", v.cfg.Client)
+	}
+	// A request with no client keeps the client.
+	write(`{"scope":"commit","commit":"abc","focus":"b.go"}`)
+	if ok, _ := v.loadRequest(); !ok {
+		t.Fatal("no request")
+	}
+	if v.cfg.Client != "client:new" {
+		t.Errorf("Client = %q, want client:new", v.cfg.Client)
+	}
+}

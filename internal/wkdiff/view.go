@@ -70,6 +70,9 @@ type Request struct {
 	OldFile string `json:"old_file,omitempty"`
 	// Focus is the file to show first, in the whole diff.
 	Focus string `json:"focus,omitempty"`
+	// Client is the client ID of the app now (Config.Client). It
+	// changes when the app connects again.
+	Client string `json:"client,omitempty"`
 }
 
 // PaneState is what a file pane tells the navigator (PaneStatePath):
@@ -158,6 +161,9 @@ func (v *viewer) loadRequest() (ok, same bool) {
 	v.scope = r.Scope
 	v.cfg.Base, v.cfg.Commit, v.cfg.File, v.cfg.OldFile = r.Base, r.Commit, r.File, r.OldFile
 	v.cfg.Focus = r.Focus
+	if r.Client != "" {
+		v.cfg.Client = r.Client
+	}
 	return true, same
 }
 
@@ -412,6 +418,9 @@ func (v *viewer) key(ctx context.Context, b []byte) string {
 			return "tui"
 		case 'o':
 			ok, same := v.loadRequest()
+			if ok {
+				v.updateApp(ctx)
+			}
 			switch {
 			case !ok:
 			case same:
@@ -555,6 +564,25 @@ func (v *viewer) scrollToFocus() {
 		}
 		v.cfg.Log.Printf("scroll to row %d: %v", row, err)
 	}()
+}
+
+// updateApp gets the app of Config.Client again if the navigator gave a
+// different client ID. If the pane got an ID that was gone when it
+// started, it does not know the app, and cannot find it again without a
+// new ID.
+func (v *viewer) updateApp(ctx context.Context) {
+	if v.rex == nil || v.cfg.Client == "" {
+		return
+	}
+	if v.app != nil {
+		v.app.mu.Lock()
+		same := v.app.id == v.cfg.Client && v.app.known
+		v.app.mu.Unlock()
+		if same {
+			return
+		}
+	}
+	v.app = v.rex.newAppRef(ctx, v.cfg.Client)
 }
 
 // writeState writes the state of the pane for the navigator, if it

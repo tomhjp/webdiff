@@ -333,6 +333,13 @@ it, knowing the risks (docs/security.md, Known limits).
   `client_unavailable`. If no connection has the same principal, but
   exactly one connected app has the same label and platform, wk uses it:
   it is the same app on another way in (Tailscale first, rex pair after).
+- wk gets the label, platform, and principal from `client.inspect` on the
+  ID that it gets, so that ID must be current. The navigator can run for
+  days, so it does not give its `-client` to a file pane. It finds the
+  connection of the app now (`currentID`), and gives that ID in `-client`
+  and in each request (`Request.Client`). Before 2026-12-23 it gave its
+  own `-client`: after the app connected again, a new file pane could not
+  find the app, and stayed at the bottom of the diff.
 - The panes that wk opens log to `$XDG_RUNTIME_DIR/wk/wk.log`.
 - Remote Control is for the whole app, for each action. Ask Superlogical
   for a list of allowed actions, or a question before each one.

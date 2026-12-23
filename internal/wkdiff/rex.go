@@ -258,7 +258,20 @@ func (c *rexClient) newAppRef(ctx context.Context, id string) *appRef {
 	return a
 }
 
-// refresh finds the connection of the app now.
+// currentID returns the client ID of the app now. It finds the
+// connection of the app again, because the ID changes when the app
+// connects again. If it cannot find it, it returns the last ID.
+func (c *rexClient) currentID(ctx context.Context, a *appRef) string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	c.refresh(ctx, a)
+	return a.id
+}
+
+// refresh finds the connection of the app now. The caller holds a.mu.
 func (c *rexClient) refresh(ctx context.Context, a *appRef) error {
 	if !a.known {
 		return fmt.Errorf("app %s is gone", a.id)
