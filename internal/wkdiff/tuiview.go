@@ -431,9 +431,9 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		tv.jumpNext(true, 1)
 	case "[":
 		tv.jumpNext(true, -1)
-	case "}":
+	case "}", "f2":
 		tv.jumpNext(false, 1)
-	case "{":
+	case "{", "f1":
 		tv.jumpNext(false, -1)
 	case "tab":
 		if tv.view == viewDiff {

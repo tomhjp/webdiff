@@ -324,17 +324,16 @@ func (p *picker) row(k, w int) string {
 }
 
 // runPicker shows the finder p on the alternate screen, until the user
-// closes it. pending are the bytes that came after the key that opened
+// closes it. pending are the inputs that came after the key that opened
 // it. It returns false if ctx ended or stdin closed.
-func (v *viewer) runPicker(ctx context.Context, p *picker, pending []byte) bool {
+func (v *viewer) runPicker(ctx context.Context, p *picker, pending []input) bool {
 	t := newTUI(v.in)
 	defer func() {
 		t.close()
 		// The scrollback view hides the cursor; close shows it.
 		io.WriteString(v.out, "\x1b[?25l")
 	}()
-	evs, _ := parseInput(pending)
-	for _, ev := range evs {
+	for _, ev := range pending {
 		if p.done {
 			break
 		}

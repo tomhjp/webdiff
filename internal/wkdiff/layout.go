@@ -505,20 +505,19 @@ func (p *page) summary(d *Diff, meta Meta) {
 }
 
 // fileHeading adds the heading of a file, and returns the row with its
-// name. A folded file has a heading of one row. Else the heading is
-// taller, so that it is easy to see: a half-row edge, the name of the
-// file, its directory (and its old name), and a half-row edge.
+// name. The heading is tall, so that it is easy to see: a half-row edge,
+// the name of the file, its directory (and its old name), and a half-row
+// edge. A folded file has the same heading, with "folded", and nothing
+// under it.
 func (p *page) fileHeading(f *File, folded bool) int {
 	right := statCells(f.Added, f.Removed, f.Binary)
 	if n := p.fileComments(f); n > 0 {
 		right = append(text(fmt.Sprintf("● %d  ", n), commentStyle), right...)
 	}
-	status := text(" "+string(f.Status)+" ", statusStyle(f.Status))
 	if folded {
-		title := len(p.rows)
-		p.bar(true, append(status, pathCells(f)...), right, true)
-		return title
+		right = append(text("folded  ", Style{FG: indexed(250), Faint: true}), right...)
 	}
+	status := text(" "+string(f.Status)+" ", statusStyle(f.Status))
 	edge := Style{
 		FG: headingStyle.BG,
 	}
@@ -537,6 +536,9 @@ func (p *page) fileHeading(f *File, folded bool) int {
 		p.barIn(headingStyle, false, append(text("   ← ", sub), text(f.OldPath, sub)...), nil, true)
 	}
 	p.emit(false, text(strings.Repeat("▀", p.width), edge), nil)
+	if folded {
+		return title
+	}
 	for _, m := range f.Meta {
 		p.emit(false, truncate(text("  "+m, Style{Faint: true}), p.width), nil)
 	}

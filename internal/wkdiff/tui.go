@@ -178,6 +178,18 @@ func parseInput(b []byte) ([]input, []byte) {
 				b = b[1:]
 				continue
 			}
+			if b[1] == 'O' {
+				// SS3: F1 to F4, and the arrows and home and end of
+				// some terminals.
+				if len(b) == 2 {
+					return out, b
+				}
+				if k, ok := ss3Keys[b[2]]; ok {
+					key(k)
+				}
+				b = b[3:]
+				continue
+			}
 			if b[1] != '[' {
 				key("esc")
 				b = b[1:]
@@ -250,8 +262,19 @@ func parseInput(b []byte) ([]input, []byte) {
 				key("home")
 			case 'F':
 				key("end")
+			case 'P', 'Q', 'R', 'S':
+				// F1 to F4 with a modifier ("1;2P").
+				key(ss3Keys[final])
 			case '~':
 				switch params {
+				case "11":
+					key("f1")
+				case "12":
+					key("f2")
+				case "13":
+					key("f3")
+				case "14":
+					key("f4")
 				case "1", "7":
 					key("home")
 				case "4", "8":
@@ -300,6 +323,20 @@ func parseInput(b []byte) ([]input, []byte) {
 		}
 	}
 	return out, nil
+}
+
+// ss3Keys are the keys of the SS3 sequences (ESC O and a byte).
+var ss3Keys = map[byte]string{
+	'P': "f1",
+	'Q': "f2",
+	'R': "f3",
+	'S': "f4",
+	'A': "up",
+	'B': "down",
+	'C': "right",
+	'D': "left",
+	'H': "home",
+	'F': "end",
 }
 
 // button is a place on the screen that does something when tapped.

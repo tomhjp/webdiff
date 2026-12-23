@@ -305,3 +305,90 @@ func TestViewerFoldTests(t *testing.T) {
 		t.Errorf("lineRow of b.go line 2 = %d", row)
 	}
 }
+
+func TestParseFunctionKeys(t *testing.T) {
+	evs, rest := parseInput([]byte("\x1bOP\x1bOQ\x1b[11~\x1b[12~\x1b[1;2P\x1bOH"))
+	var got []string
+	for _, e := range evs {
+		got = append(got, e.key)
+	}
+	if want := "f1 f2 f1 f2 f1 home"; strings.Join(got, " ") != want || len(rest) != 0 {
+		t.Errorf("got %q rest %q, want %q", got, rest, want)
+	}
+	// ESC O waits for its last byte.
+	if evs, rest := parseInput([]byte("\x1bO")); len(evs) != 0 || len(rest) != 2 {
+		t.Errorf("incomplete: %v %q", evs, rest)
+	}
+}
+
+// A folded file has the same tall heading as an open file, and nothing
+// under it.
+func TestFoldedHeading(t *testing.T) {
+	d := &Diff{
+		Files: parseFiles(splitLines(pickerDiff), nil),
+	}
+	rows, idx := Render(d, Meta{}, 80, LayoutDesktop, RenderOptions{
+		Folded: map[string]bool{
+			"b.go": true,
+		},
+	})
+	open, folded := idx.Files[0], idx.Files[2]
+	if open.TitleRow-open.Row != folded.TitleRow-folded.Row {
+		t.Errorf("title row: open +%d, folded +%d", open.TitleRow-open.Row, folded.TitleRow-folded.Row)
+	}
+	title := escRE.ReplaceAllString(rows[folded.TitleRow], "")
+	if !strings.Contains(title, "b.go") || !strings.Contains(title, "folded") {
+		t.Errorf("folded title row %q", title)
+	}
+	// The heading of b.go ends with the edge, then the footer.
+	if got := escRE.ReplaceAllString(rows[folded.TitleRow+1], ""); !strings.HasPrefix(got, "▀") {
+		t.Errorf("row after the folded title %q", got)
+	}
+	if strings.Contains(strings.Join(rows[folded.Row:], "\n"), "unique") {
+		t.Errorf("a folded file shows its lines")
+	}
+}
+
+func TestTUIFunctionKeys(t *testing.T) {
+	tv := newTestTUIView(t)
+	tv.t.h = 6
+	tv.handle(context.Background(), input{
+		kind: inKey,
+		key:  "f2",
+	})
+	if tv.offset != tv.idx.Files[0].Row {
+		t.Errorf("f2: offset %d, want %d", tv.offset, tv.idx.Files[0].Row)
+	}
+	tv.handle(context.Background(), input{
+		kind: inKey,
+		key:  "f2",
+	})
+	tv.handle(context.Background(), input{
+		kind: inKey,
+		key:  "f1",
+	})
+	if tv.offset != tv.idx.Files[0].Row {
+		t.Errorf("f2 f1: offset %d, want %d", tv.offset, tv.idx.Files[0].Row)
+	}
+}
+
+// F1 and F2 in the scrollback view go from the file that it showed last.
+func TestScrollbackJumpFile(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	t.Setenv("REX_BLOCK", "block:test")
+	v := &viewer{
+		diff: &Diff{
+			Files: parseFiles(splitLines(pickerDiff), nil),
+		},
+	}
+	_, v.index = Render(v.diff, Meta{}, 80, LayoutDesktop, RenderOptions{})
+	var got []string
+	for _, k := range []string{"\x1bOQ", "\x1bOQ", "\x1bOQ", "\x1bOQ", "\x1bOP", "\x1bOP", "\x1bOP", "\x1bOP"} {
+		v.key(context.Background(), []byte(k))
+		got = append(got, v.cfg.Focus)
+	}
+	want := "a.go a_test.go b.go b.go a_test.go a.go  "
+	if strings.Join(got, " ") != want {
+		t.Errorf("got %q, want %q", strings.Join(got, " "), want)
+	}
+}

@@ -432,26 +432,31 @@ func (v *viewer) interactive(ctx context.Context) (string, error) {
 // "quit", "tui" (switch to the full-screen view), "" or "eof" (stdin
 // closed).
 func (v *viewer) key(ctx context.Context, b []byte) string {
-	if len(b) == 0 || b[0] == 0x1b {
-		return "" // escape sequences: arrows and such
-	}
-	for i, c := range b {
-		switch c {
-		case 'q', 0x03:
+	evs, _ := parseInput(b)
+	for i, ev := range evs {
+		if ev.kind != inKey {
+			continue
+		}
+		switch k := ev.key; k {
+		case "q", "ctrl+c":
 			return "quit"
-		case 'T', 'C':
+		case "T", "C":
 			// T switches; C (from the navigator) asks for the
 			// full-screen view (comment), and R for this view (read).
 			return "tui"
-		case 'g', 'f', 't':
+		case "g", "f", "t":
 			// The fuzzy finders (picker.go), with the keys that came
 			// after.
-			kind := map[byte]pickKind{'g': pickFile, 'f': pickLine, 't': pickFold}[c]
-			if !v.pick(ctx, kind, b[i+1:]) {
+			kind := map[string]pickKind{"g": pickFile, "f": pickLine, "t": pickFold}[k]
+			if !v.pick(ctx, kind, evs[i+1:]) {
 				return "eof"
 			}
 			return ""
-		case 'o':
+		case "f1":
+			v.jumpFile(-1)
+		case "f2":
+			v.jumpFile(1)
+		case "o":
 			ok, same := v.loadRequest()
 			if ok {
 				v.updateApp(ctx)
@@ -468,20 +473,20 @@ func (v *viewer) key(ctx context.Context, b []byte) string {
 				v.recompute(ctx)
 				v.draw()
 			}
-		case 'r':
+		case "r":
 			v.comments = v.store.load()
 			v.recompute(ctx)
 			v.draw()
-		case 'u', 'b', 'c':
-			s, _ := ParseScope(string(c))
+		case "u", "b", "c":
+			s, _ := ParseScope(k)
 			v.scope = s
 			v.recompute(ctx)
 			v.draw()
-		case 'z':
+		case "z":
 			v.collapsed = !v.collapsed
 			v.comments = v.store.load()
 			v.draw()
-		case 'l':
+		case "l":
 			switch v.layout {
 			case "auto", "":
 				v.layout = string(LayoutDesktop)
@@ -582,6 +587,60 @@ func (v *viewer) scrollToFocus() {
 	v.scrollTo(row)
 }
 
+// jumpFile shows the next file (dir 1) or the previous file (dir -1),
+// from the file that the view showed last (Config.Focus): the view
+// cannot know where the user scrolled to. Before the first file is the
+// top.
+func (v *viewer) jumpFile(dir int) {
+	n := min(len(v.diffFiles()), len(v.index.Files))
+	if n == 0 {
+		return
+	}
+	f := max(-1, min(v.focusFile()+dir, n-1))
+	row := 0
+	v.cfg.Focus = ""
+	if f >= 0 {
+		v.cfg.Focus, row = v.diff.Files[f].Path, v.index.Files[f].Row
+	}
+	v.writeState(PaneState{
+		Mode: "read",
+		File: v.cfg.Focus,
+	})
+	v.scrollFromBottom(row)
+}
+
+// scrollFromBottom asks the app to show the row at the top of the
+// screen, with one scroll up from the bottom (Remote Control). A key
+// press puts the app at the bottom, so after a key this needs one round
+// trip, not the two of scrollTo, and the view is at the bottom for a
+// shorter time.
+func (v *viewer) scrollFromBottom(row int) {
+	if v.app == nil {
+		return
+	}
+	_, h, err := term.GetSize(v.fd)
+	if err != nil || h <= 0 {
+		v.scrollTo(row)
+		return
+	}
+	// The top row of the screen at the bottom of the scrollback.
+	bottomTop := max(0, v.index.Rows-h)
+	count := row - bottomTop
+	gen := v.scrollGen.Add(1)
+	rc, app, rows := v.rex, v.app, v.index.Rows
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var err error
+		if count != 0 && v.scrollGen.Load() == gen {
+			err = rc.perform(ctx, app, "client.scroll.lines", map[string]any{
+				"count": count,
+			}, rc.block)
+		}
+		v.cfg.Log.Printf("scroll from the bottom to row %d (%d rows, height %d): %v", row, rows, h, err)
+	}()
+}
+
 // scrollTo asks the app to show the row at the top of the screen
 // (Remote Control). It tries for some seconds, in the background.
 func (v *viewer) scrollTo(row int) {
@@ -621,7 +680,7 @@ func (v *viewer) scrollTo(row int) {
 // on the choice: it renders again if the folds change, and asks the app
 // to scroll to the file or the line (Remote Control). It returns false
 // if stdin closed.
-func (v *viewer) pick(ctx context.Context, kind pickKind, pending []byte) bool {
+func (v *viewer) pick(ctx context.Context, kind pickKind, pending []input) bool {
 	if v.diff == nil {
 		return true
 	}

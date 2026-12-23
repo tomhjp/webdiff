@@ -220,7 +220,17 @@ function M.setup(settings)
   -- program on the alternate screen (pi in fullscreen mode) draws its
   -- own transcript, so the action sends it args.key instead: pi binds the
   -- same keys to its own jump (tui.altScreen.previousPrompt and
-  -- nextPrompt in ~/.pi/agent/keybindings.json).
+  -- nextPrompt in ~/.pi/agent/keybindings.json). In a wk diff pane, the
+  -- keys go to the previous and the next file, so the action sends the
+  -- key to wk diff in both modes.
+  local function is_diff_pane(id)
+    for _, b in ipairs(must(rex.session.list_blocks{}).blocks or {}) do
+      if b.block_id == id then
+        return b.creator_name == TERM and (b.label == LABEL or b.label == "wk-file")
+      end
+    end
+    return false
+  end
   local function prompt_action(name, title, client_action, key)
     rex.action{
       name = name,
@@ -231,7 +241,7 @@ function M.setup(settings)
       run = function(ctx, args)
         if ctx.block_id then
           local m = rex.block.call(TERM, "modes", { block_id = ctx.block_id })
-          if m and m.screen == "alternate" then
+          if (m and m.screen == "alternate") or is_diff_pane(ctx.block_id) then
             must(rex.block.call(TERM, "input", {
               block_id = ctx.block_id,
               parts = { { key = args.key or key } },

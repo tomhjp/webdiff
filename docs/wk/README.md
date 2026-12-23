@@ -161,8 +161,8 @@ alternate screen:
    a new render, because Lua in a config file has no `rex.sleep`.
 5. It stays in the foreground, in raw mode, for the keys that need it: `r`
    (render again), `u`/`b`/`c` (scope), `l` (layout), `g`/`f`/`t` (the
-   [fuzzy finders](#fuzzy-finders-and-test-files)), `T` (the full-screen
-   view), `q`. It renders again
+   [fuzzy finders](#fuzzy-finders-and-test-files)), F1/F2 (the previous
+   and the next file), `T` (the full-screen view), `q`. It renders again
    when the pane changes size. It checks the checkout every 2 seconds, and
    shows "changed" in the title when the diff is old. It does not render
    again by itself, because that would lose the scroll position.
@@ -194,8 +194,8 @@ these. The code is `picker.go` and `fuzzy.go`.
 
 - **Test files are folded at first**: Go tests, `.test.*` and `.spec.*`
   files, Python `test_*.py`, and files in `testdata`, `test`, `tests`, and
-  `__tests__` directories (`isTestFile`). A folded file shows only its
-  heading. A file that you open stays open when the diff renders again.
+  `__tests__` directories (`isTestFile`). A folded file has the same tall
+  heading as an open file, with "folded", and nothing under it. A file that you open stays open when the diff renders again.
   The file that the navigator asks for (`-focus`) opens.
 - **Fuzzy finders**: a query row and the list of matches, as in fzf. Each
   word of the query must be in the text with its letters in order; a word
@@ -218,6 +218,16 @@ these. The code is `picker.go` and `fuzzy.go`.
   file or the line (Remote Control: `client.scroll.top`, then
   `client.scroll.lines`). Without Remote Control it cannot scroll. After
   t, it shows the first file that opened.
+- **F1 / F2**: the previous and the next file. The full-screen view goes
+  from the file at the top. The scrollback view cannot know where you
+  scrolled to, so it goes from the file that it showed last (the file of
+  the navigator, g, t, or the last F1/F2), and from the top at first. A
+  key press puts the app at the bottom, so it scrolls with one
+  `client.scroll.lines` up from the bottom (one round trip, as
+  prompt-marks does). The keys of the iOS key bar go to the program. From
+  a keyboard that goes through the Rex keymap, `wk_prompt_previous` and
+  `wk_prompt_next` send F1 and F2 to a wk diff pane (label `wk-diff` or
+  `wk-file`), and do the prompt jump in other panes.
 
 ### The diff pipeline
 
@@ -428,7 +438,7 @@ to feel how much row-by-row scrolling over the network costs.
   scrolls moves the rows with a scroll region (DECSTBM and SU/SD) and
   draws only the new rows, in one synchronized update (mode 2026).
 - **Keys**: j/k, ctrl+d/u, space/pgup/pgdown, home/end (or G), ]/[
-  (change), }/{ (file), tab (view), z (fold all), T (the scrollback
+  (change), }/{ or F1/F2 (file), tab (view), z (fold all), T (the scrollback
   view), r, u/b/c (scope), l (layout), q.
 - **g**, **f**, **t**: the [fuzzy finders](#fuzzy-finders-and-test-files),
   in place of the body. Test files are folded at first.
