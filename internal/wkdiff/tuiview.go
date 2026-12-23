@@ -24,12 +24,8 @@ type tuiView struct {
 	gen    int // the generation of rows
 	offset int // the first row of the diff in the body
 	view   string
-	folded map[string]bool
-	// foldSeen has the files that got their first fold state: a test
-	// file is folded at first (isTestFile).
-	foldSeen map[string]bool
-	cOff     int // the first row of the comment list
-	msg      string
+	cOff   int // the first row of the comment list
+	msg    string
 
 	compose *composer
 	picker  *picker // the fuzzy finder, if it is open (picker.go)
@@ -78,11 +74,9 @@ func emitRow(w int, cs []cell, fill *Color) string {
 func (v *viewer) runTUI(ctx context.Context) (string, error) {
 	t := newTUI(v.in)
 	tv := &tuiView{
-		v:        v,
-		t:        t,
-		view:     viewDiff,
-		folded:   map[string]bool{},
-		foldSeen: map[string]bool{},
+		v:    v,
+		t:    t,
+		view: viewDiff,
 	}
 	// Turn off autowrap, so that a row that we measured too wide cannot
 	// take two rows.
@@ -183,17 +177,10 @@ func (tv *tuiView) layout() {
 		}
 		return
 	}
-	for _, f := range v.diff.Files {
-		if !tv.foldSeen[f.Path] {
-			tv.foldSeen[f.Path] = true
-			if isTestFile(f.Path) {
-				tv.folded[f.Path] = true
-			}
-		}
-	}
+	v.foldTests()
 	tv.rows, tv.idx = Render(v.diff, v.meta, w, v.layoutFor(w), RenderOptions{
 		Comments:  v.commentMap(),
-		Folded:    tv.folded,
+		Folded:    v.folded,
 		Collapsed: tv.allFolded(),
 		NoMarks:   true,
 		NoSummary: v.cfg.File != "",
@@ -251,8 +238,8 @@ func (tv *tuiView) relayout(y int) {
 func (tv *tuiView) focus() {
 	tv.offset = 0
 	if f := tv.v.focusFile(); f >= 0 && f < len(tv.idx.Files) {
-		if tv.folded[tv.v.diff.Files[f].Path] {
-			delete(tv.folded, tv.v.diff.Files[f].Path)
+		if tv.v.folded[tv.v.diff.Files[f].Path] {
+			delete(tv.v.folded, tv.v.diff.Files[f].Path)
 			tv.layout()
 		}
 		tv.offset = tv.idx.Files[f].Row
@@ -321,13 +308,20 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		tv.t.size()
 		tv.relayout(-1)
 		return "", false
+	}
+	if p := tv.picker; p != nil && !(ev.kind == inTap && ev.y == 0) {
+		// The finder is under the heading row.
+		ev.y--
+		p.input(ev)
+		tv.dirty = true
+		if p.done {
+			tv.pickerDone()
+		}
+		return "", false
+	}
+	switch ev.kind {
 	case inWheel:
 		step := max(v.cfg.Wheel, 1)
-		if tv.picker != nil {
-			tv.picker.move(ev.dy*step, tv.pickerH())
-			tv.dirty = true
-			return "", false
-		}
 		if tv.view == viewComments {
 			tv.cOff += ev.dy * step
 			tv.dirty = true
@@ -337,22 +331,12 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 		}
 		return "", false
 	case inPaste:
-		if p := tv.picker; p != nil {
-			p.query = append(p.query, []rune(strings.ReplaceAll(ev.text, "\n", " "))...)
-			p.filter()
-			tv.dirty = true
-			return "", false
-		}
 		if tv.compose != nil {
 			tv.compose.buf = append(tv.compose.buf, []rune(ev.text)...)
 			tv.dirty = true
 		}
 		return "", false
 	case inTap:
-		if tv.picker != nil && ev.y > 0 {
-			tv.pickerTap(ev.y)
-			return "", false
-		}
 		// A tap on the heading row closes the finder.
 		tv.picker = nil
 		if tv.tap(ctx, ev.x, ev.y) == "read" {
@@ -362,10 +346,6 @@ func (tv *tuiView) handle(ctx context.Context, ev input) (next string, done bool
 	}
 
 	// A key.
-	if tv.picker != nil {
-		tv.pickerKey(ev.key)
-		return "", false
-	}
 	if tv.compose != nil {
 		c := tv.compose
 		tv.dirty = true
@@ -490,7 +470,52 @@ func (tv *tuiView) openPicker(kind pickKind) {
 		return
 	}
 	tv.setView(viewDiff)
-	tv.picker = tv.newPicker(kind)
+	tv.picker = newPicker(kind, tv.v.diffFiles(), tv.v.folded)
+}
+
+// pickerDone acts on the choice of the finder, and closes it.
+func (tv *tuiView) pickerDone() {
+	p := tv.picker
+	tv.picker = nil
+	tv.dirty = true
+	if p.kind == pickFold {
+		if p.ok {
+			p.toggleFolds(tv.v.folded)
+			tv.relayout(-1)
+		}
+		return
+	}
+	it, ok := p.choice()
+	if !ok {
+		return
+	}
+	switch p.kind {
+	case pickFile:
+		tv.goToFile(it.file)
+	case pickLine:
+		tv.goToLine(it.file, it.side, it.line)
+	}
+}
+
+// goToFile opens the file f and puts its heading at the top.
+func (tv *tuiView) goToFile(f int) {
+	delete(tv.v.folded, tv.v.diffFiles()[f].Path)
+	tv.layout()
+	if f < len(tv.idx.Files) {
+		tv.offset = tv.idx.Files[f].Row
+	}
+	tv.clamp()
+}
+
+// goToLine opens the file f and shows its line, a third of the way
+// down the body.
+func (tv *tuiView) goToLine(f int, side string, line int) {
+	delete(tv.v.folded, tv.v.diffFiles()[f].Path)
+	tv.layout()
+	if i := tv.idx.lineRow(f, side, line); i >= 0 {
+		tv.offset = i - tv.bodyH()/3
+	}
+	tv.clamp()
 }
 
 func (tv *tuiView) setView(view string) {
@@ -509,14 +534,14 @@ func (tv *tuiView) refresh(ctx context.Context) {
 func (tv *tuiView) toggleFoldAll() {
 	allFolded := true
 	for _, f := range tv.v.diffFiles() {
-		if !tv.folded[f.Path] {
+		if !tv.v.folded[f.Path] {
 			allFolded = false
 		}
 	}
-	tv.folded = map[string]bool{}
+	tv.v.folded = map[string]bool{}
 	if !allFolded {
 		for _, f := range tv.v.diffFiles() {
-			tv.folded[f.Path] = true
+			tv.v.folded[f.Path] = true
 		}
 	}
 	tv.relayout(-1)
@@ -613,7 +638,7 @@ func (tv *tuiView) headingRow() *rowBuilder {
 func (tv *tuiView) allFolded() bool {
 	fs := tv.v.diffFiles()
 	for _, f := range fs {
-		if !tv.folded[f.Path] {
+		if !tv.v.folded[f.Path] {
 			return false
 		}
 	}
@@ -772,7 +797,7 @@ func (tv *tuiView) tap(ctx context.Context, x, y int) string {
 	if f := tv.stickyFile(); y == 1 && f >= 0 {
 		// The sticky heading folds its file, with the heading at the
 		// top.
-		tv.folded[v.diffFiles()[f].Path] = true
+		tv.v.folded[v.diffFiles()[f].Path] = true
 		tv.layout()
 		tv.offset = tv.idx.Files[f].Row
 		tv.clamp()
@@ -802,11 +827,11 @@ func (tv *tuiView) tap(ctx context.Context, x, y int) string {
 		tv.clamp()
 	case 'h':
 		p := fs[m.File].Path
-		tv.folded[p] = !tv.folded[p]
+		tv.v.folded[p] = !tv.v.folded[p]
 		tv.relayout(y - 1)
 	case 's':
 		if m.File < len(fs) {
-			delete(tv.folded, fs[m.File].Path)
+			delete(tv.v.folded, fs[m.File].Path)
 			tv.layout()
 			tv.offset = tv.idx.Files[m.File].Row
 			tv.clamp()
@@ -818,7 +843,7 @@ func (tv *tuiView) tap(ctx context.Context, x, y int) string {
 // goToComment shows the line of a comment in the diff.
 func (tv *tuiView) goToComment(c Comment) {
 	tv.setView(viewDiff)
-	delete(tv.folded, c.Path)
+	delete(tv.v.folded, c.Path)
 	tv.layout()
 	for i, m := range tv.idx.Meta {
 		if m.Kind == 'l' && m.Side == c.Side && m.Line == c.Line && tv.v.diffFiles()[m.File].Path == c.Path {
@@ -894,7 +919,7 @@ func (tv *tuiView) frame() {
 		put(1, tv.topRow())
 	case tv.dirty || delta != 0 || !tv.drawnValid || tv.drawnBodyH != bodyH || tv.drawnGen != tv.gen:
 		if tv.picker != nil {
-			for y, row := range tv.pickerRows() {
+			for y, row := range tv.picker.rows(w, bodyH) {
 				put(1+y, row)
 			}
 		} else if tv.view == viewComments {

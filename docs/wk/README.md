@@ -160,7 +160,9 @@ alternate screen:
    `client.scroll.lines{count=row}`. `wk diff-index -after N` waits for
    a new render, because Lua in a config file has no `rex.sleep`.
 5. It stays in the foreground, in raw mode, for the keys that need it: `r`
-   (render again), `u`/`b`/`c` (scope), `l` (layout), `q`. It renders again
+   (render again), `u`/`b`/`c` (scope), `l` (layout), `g`/`f`/`t` (the
+   [fuzzy finders](#fuzzy-finders-and-test-files)), `T` (the full-screen
+   view), `q`. It renders again
    when the pane changes size. It checks the checkout every 2 seconds, and
    shows "changed" in the title when the diff is old. It does not render
    again by itself, because that would lose the scroll position.
@@ -173,16 +175,49 @@ client's own scroll actions, so they do not go through Lua or the program:
 | j / k | `client.scroll.lines` ±1 (shift: ±5) |
 | ctrl+d / ctrl+u | `client.scroll.pages` ±0.5 |
 | space / shift+space | `client.scroll.pages` ±1 |
-| g / shift+g | `client.scroll.top` / `client.scroll.bottom` |
+| shift+g | `client.scroll.bottom` |
 | ] / [ | `client.prompt.next` / `client.prompt.previous` (change) |
 | n / shift+n | the same as ] and [ |
-| f | `wk_diff_files`: pick a file in the palette, and jump to it |
 | r, u, b, c | `wk_diff_refresh`: type the key into `wk diff`, wait for the render, show the top |
 | q | `wk_diff_close`: close the pane and leave the mode |
 | escape | leave the mode |
 
 Keys that the mode does not bind go to `wk diff` (the mode is not
-exclusive).
+exclusive). The mode does not bind g and f, so that they open the fuzzy
+finders of `wk diff`; `wk_diff_files` (pick a file in the palette) is
+still in the command palette.
+
+### Fuzzy finders and test files
+
+Both views (the scrollback view on iOS, and the full-screen view) have
+these. The code is `picker.go` and `fuzzy.go`.
+
+- **Test files are folded at first**: Go tests, `.test.*` and `.spec.*`
+  files, Python `test_*.py`, and files in `testdata`, `test`, `tests`, and
+  `__tests__` directories (`isTestFile`). A folded file shows only its
+  heading. A file that you open stays open when the diff renders again.
+  The file that the navigator asks for (`-focus`) opens.
+- **Fuzzy finders**: a query row and the list of matches, as in fzf. Each
+  word of the query must be in the text with its letters in order; a word
+  with an upper case letter matches the case. Matches with letters side by
+  side and at the start of words come first. Type to filter, up/down
+  (ctrl+p/n, tab) to select, return to act, esc to close. A tap on a
+  match acts on it.
+  - **g**: the files. Return opens the file and shows its heading at the
+    top.
+  - **f**: the lines of the diff (added, removed, and context), with the
+    file and the line number. Return opens the file and shows the line a
+    third of the way down the screen.
+  - **t**: the files, with ▸ for a folded file. Return folds all the files
+    that match, or opens them if they are all folded. For example `t`,
+    `test`, return opens all the test files.
+- The full-screen view shows the finder in place of the body. The
+  scrollback view shows it on the alternate screen, which takes the whole
+  pane, so the scrollback stays as it is. After return, the scrollback view
+  renders again if the folds changed, and asks the app to scroll to the
+  file or the line (Remote Control: `client.scroll.top`, then
+  `client.scroll.lines`). Without Remote Control it cannot scroll. After
+  t, it shows the first file that opened.
 
 ### The diff pipeline
 
@@ -395,24 +430,8 @@ to feel how much row-by-row scrolling over the network costs.
 - **Keys**: j/k, ctrl+d/u, space/pgup/pgdown, home/end (or G), ]/[
   (change), }/{ (file), tab (view), z (fold all), T (the scrollback
   view), r, u/b/c (scope), l (layout), q.
-- **Test files are folded at first**: Go tests, `.test.*` and `.spec.*`
-  files, Python `test_*.py`, and files in `testdata`, `test`, `tests`, and
-  `__tests__` directories (`isTestFile`). A file that you open stays open
-  when the diff renders again. The file that the navigator asks for
-  (`-focus`) opens.
-- **Fuzzy finders** (`picker.go`): a query row and the matches in place of
-  the body, as in fzf. Each word of the query must be in the text with its
-  letters in order; a word with an upper case letter matches the case.
-  Matches with letters side by side and at the start of words come first.
-  Type to filter, up/down (ctrl+p/n, tab) to select, return to act, esc
-  to close. A tap on a match acts on it.
-  - **g**: the files. Return opens the file and puts its heading at the
-    top.
-  - **f**: the lines of the diff (added, removed, and context), with the
-    file and the line number. Return opens the file and shows the line.
-  - **t**: the files, with ▸ for a folded file. Return folds all the files
-    that match, or opens them if they are all folded. For example `t`,
-    `test`, return opens all the test files.
+- **g**, **f**, **t**: the [fuzzy finders](#fuzzy-finders-and-test-files),
+  in place of the body. Test files are folded at first.
 - `wk_diff` opens this view from the Mac, and the scrollback view from
   iOS (`mode=` and `settings.mode` change it).
 - For the Mac it must run on the Mac, on a local mirror (phase 2), and

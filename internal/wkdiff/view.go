@@ -110,6 +110,14 @@ type viewer struct {
 	stale       bool
 	index       Index
 	collapsed   bool
+	// folded has the files that show only their heading, by path. Both
+	// views use it. foldSeen has the files that got their first fold
+	// state: a test file is folded at first (foldTests).
+	folded   map[string]bool
+	foldSeen map[string]bool
+	// openFocus opens the file of Config.Focus at the next render: the
+	// navigator asked for it, so it is not folded.
+	openFocus bool
 
 	store        *commentStore
 	comments     []Comment
@@ -164,6 +172,7 @@ func (v *viewer) loadRequest() (ok, same bool) {
 	v.scope = r.Scope
 	v.cfg.Base, v.cfg.Commit, v.cfg.File, v.cfg.OldFile = r.Base, r.Commit, r.File, r.OldFile
 	v.cfg.Focus = r.Focus
+	v.openFocus = r.Focus != ""
 	if r.Client != "" {
 		v.cfg.Client = r.Client
 	}
@@ -196,6 +205,7 @@ func (v *viewer) commentMap() map[string][]Comment {
 func (v *viewer) renderOptions() RenderOptions {
 	return RenderOptions{
 		Collapsed: v.collapsed,
+		Folded:    v.folded,
 		Comments:  v.commentMap(),
 		TopPad:    v.cfg.TopPad,
 		NoSummary: v.cfg.File != "",
@@ -222,6 +232,9 @@ func View(ctx context.Context, cfg Config) error {
 		scope:  cfg.Scope,
 		layout: cfg.Layout,
 		store:  newCommentStore(repo),
+		folded: map[string]bool{},
+		// The file that the navigator asks for is not folded.
+		openFocus: cfg.Focus != "",
 	}
 	v.comments = v.store.load()
 	v.commentStamp = v.store.stamp()
@@ -371,6 +384,8 @@ func (v *viewer) interactive(ctx context.Context) (string, error) {
 				return "", nil
 			case "tui":
 				return "tui", nil
+			case "eof":
+				return "", nil
 			}
 		case <-commentTick.C:
 			// A new comment does not render again, so that the view
@@ -414,20 +429,28 @@ func (v *viewer) interactive(ctx context.Context) (string, error) {
 }
 
 // key handles the keys that the Rex mode does not take. It returns
-// "quit", "tui" (switch to the full-screen view), or "".
+// "quit", "tui" (switch to the full-screen view), "" or "eof" (stdin
+// closed).
 func (v *viewer) key(ctx context.Context, b []byte) string {
 	if len(b) == 0 || b[0] == 0x1b {
 		return "" // escape sequences: arrows and such
 	}
-	for _, c := range b {
+	for i, c := range b {
 		switch c {
 		case 'q', 0x03:
 			return "quit"
-		case 't', 'T', 'C':
-			// t or T switches (T as in the full-screen view, where t
-			// folds files); C (from the navigator) asks for the
+		case 'T', 'C':
+			// T switches; C (from the navigator) asks for the
 			// full-screen view (comment), and R for this view (read).
 			return "tui"
+		case 'g', 'f', 't':
+			// The fuzzy finders (picker.go), with the keys that came
+			// after.
+			kind := map[byte]pickKind{'g': pickFile, 'f': pickLine, 't': pickFold}[c]
+			if !v.pick(ctx, kind, b[i+1:]) {
+				return "eof"
+			}
+			return ""
 		case 'o':
 			ok, same := v.loadRequest()
 			if ok {
@@ -435,9 +458,11 @@ func (v *viewer) key(ctx context.Context, b []byte) string {
 			}
 			switch {
 			case !ok:
-			case same:
+			case same && !v.folded[v.cfg.Focus]:
 				// The same diff: only scroll to the file.
 				v.scrollToFocus()
+			case same:
+				v.draw() // open the file
 			default:
 				v.comments = v.store.load()
 				v.recompute(ctx)
@@ -513,6 +538,11 @@ func (v *viewer) draw() {
 			Rows:  len(rows),
 		}
 	} else {
+		v.foldTests()
+		if v.openFocus {
+			delete(v.folded, v.cfg.Focus)
+			v.openFocus = false
+		}
 		rows, idx = Render(v.diff, v.meta, w, v.layoutFor(w), v.renderOptions())
 	}
 	v.generation++
@@ -549,6 +579,15 @@ func (v *viewer) scrollToFocus() {
 	if f := v.focusFile(); f >= 0 && f < len(v.index.Files) {
 		row = v.index.Files[f].Row
 	}
+	v.scrollTo(row)
+}
+
+// scrollTo asks the app to show the row at the top of the screen
+// (Remote Control). It tries for some seconds, in the background.
+func (v *viewer) scrollTo(row int) {
+	if v.app == nil {
+		return
+	}
 	gen := v.scrollGen.Add(1)
 	rc, app := v.rex, v.app
 	go func() {
@@ -576,6 +615,67 @@ func (v *viewer) scrollToFocus() {
 		}
 		v.cfg.Log.Printf("scroll to row %d: %v", row, err)
 	}()
+}
+
+// pick shows a fuzzy finder of kind on the alternate screen, and acts
+// on the choice: it renders again if the folds change, and asks the app
+// to scroll to the file or the line (Remote Control). It returns false
+// if stdin closed.
+func (v *viewer) pick(ctx context.Context, kind pickKind, pending []byte) bool {
+	if v.diff == nil {
+		return true
+	}
+	v.foldTests()
+	p := newPicker(kind, v.diff.Files, v.folded)
+	if !v.runPicker(ctx, p, pending) {
+		return false
+	}
+	if !p.ok {
+		return true
+	}
+	if kind == pickFold {
+		if opened := p.toggleFolds(v.folded); len(opened) > 0 {
+			// Show the first file that opened.
+			v.cfg.Focus = v.diff.Files[opened[0]].Path
+		}
+		v.draw()
+		return true
+	}
+	it, ok := p.choice()
+	if !ok {
+		return true
+	}
+	path := v.diff.Files[it.file].Path
+	v.cfg.Focus = path
+	switch {
+	case v.folded[path]:
+		delete(v.folded, path)
+		v.draw() // it scrolls to the focus
+	case kind == pickFile:
+		v.scrollToFocus()
+	}
+	if kind == pickFile {
+		return true
+	}
+	if row := v.index.lineRow(it.file, it.side, it.line); row >= 0 {
+		// The line a third of the way down the screen.
+		_, h, err := term.GetSize(v.fd)
+		if err != nil || h <= 0 {
+			h = 24
+		}
+		v.scrollTo(max(0, row-h/3))
+	}
+	return true
+}
+
+// lineRow returns the row of a line of file f, or -1.
+func (idx *Index) lineRow(f int, side string, line int) int {
+	for i, m := range idx.Meta {
+		if m.Kind == 'l' && m.File == f && m.Side == side && m.Line == line {
+			return i
+		}
+	}
+	return -1
 }
 
 // updateApp gets the app of Config.Client again if the navigator gave a

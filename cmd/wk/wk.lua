@@ -306,7 +306,8 @@ function M.setup(settings)
 
   -- The keys of the viewer. They are active only in the mode, which
   -- wk_diff enters. Escape leaves it. Keys that the mode does not bind
-  -- go to wk diff (u/b/c scope, l layout).
+  -- go to wk diff (g, f, t: the fuzzy finders; T: the full-screen view;
+  -- u/b/c scope; l layout).
   rex.mode(MODE, { exclusive = false })
   local function b(k, action, a) rex.bind(MODE .. "/" .. k, action, a) end
   b("j", "client.scroll.lines", { count = 1 })
@@ -319,13 +320,11 @@ function M.setup(settings)
   b("ctrl+u", "client.scroll.pages", { count = -0.5 })
   b("space", "client.scroll.pages", { count = 1 })
   b("shift+space", "client.scroll.pages", { count = -1 })
-  b("g", "client.scroll.top")
   b("shift+g", "client.scroll.bottom")
   b("]", "client.prompt.next")
   b("[", "client.prompt.previous")
   b("n", "client.prompt.next")
   b("shift+n", "client.prompt.previous")
-  b("f", "wk_diff_files")
   b("r", "wk_diff_refresh")
   b("u", "wk_diff_refresh", { key = "u" })
   b("b", "wk_diff_refresh", { key = "b" })

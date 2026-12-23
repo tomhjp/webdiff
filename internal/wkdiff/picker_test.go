@@ -110,9 +110,7 @@ func newTestTUIView(t *testing.T) *tuiView {
 			h:   12,
 			out: io.Discard,
 		},
-		view:     viewDiff,
-		folded:   map[string]bool{},
-		foldSeen: map[string]bool{},
+		view: viewDiff,
 	}
 	tv.layout()
 	return tv
@@ -133,13 +131,13 @@ func (tv *tuiView) keys(s string) {
 
 func TestTUITestFilesFolded(t *testing.T) {
 	tv := newTestTUIView(t)
-	if !tv.folded["a_test.go"] || tv.folded["a.go"] || tv.folded["b.go"] {
-		t.Fatalf("folded = %v, want only a_test.go", tv.folded)
+	if !tv.v.folded["a_test.go"] || tv.v.folded["a.go"] || tv.v.folded["b.go"] {
+		t.Fatalf("folded = %v, want only a_test.go", tv.v.folded)
 	}
 	// An open test file stays open when the diff renders again.
-	delete(tv.folded, "a_test.go")
+	delete(tv.v.folded, "a_test.go")
 	tv.layout()
-	if tv.folded["a_test.go"] {
+	if tv.v.folded["a_test.go"] {
 		t.Errorf("a_test.go folded again")
 	}
 }
@@ -159,7 +157,7 @@ func TestTUIPickFile(t *testing.T) {
 	}
 	// A folded file opens.
 	tv.keys("ga_test\r")
-	if tv.folded["a_test.go"] {
+	if tv.v.folded["a_test.go"] {
 		t.Errorf("a_test.go still folded")
 	}
 	// esc closes with no change.
@@ -178,7 +176,7 @@ func TestTUIPickLine(t *testing.T) {
 	tv := newTestTUIView(t)
 	tv.keys("ftestshiny\r")
 	// The line is in a_test.go, which was folded.
-	if tv.folded["a_test.go"] {
+	if tv.v.folded["a_test.go"] {
 		t.Fatalf("a_test.go still folded")
 	}
 	found := false
@@ -198,19 +196,19 @@ func TestTUIPickFold(t *testing.T) {
 	// All files that match fold, if one is open.
 	tv.keys("t.go\r")
 	for _, p := range []string{"a.go", "a_test.go", "b.go"} {
-		if !tv.folded[p] {
+		if !tv.v.folded[p] {
 			t.Errorf("%s not folded", p)
 		}
 	}
 	// They are all folded: they all open.
 	tv.keys("t.go\r")
-	if len(tv.folded) != 0 {
-		t.Errorf("folded = %v, want none", tv.folded)
+	if len(tv.v.folded) != 0 {
+		t.Errorf("folded = %v, want none", tv.v.folded)
 	}
 	// Only the matches change.
 	tv.keys("ttest\r")
-	if !tv.folded["a_test.go"] || tv.folded["a.go"] || tv.folded["b.go"] {
-		t.Errorf("folded = %v, want only a_test.go", tv.folded)
+	if !tv.v.folded["a_test.go"] || tv.v.folded["a.go"] || tv.v.folded["b.go"] {
+		t.Errorf("folded = %v, want only a_test.go", tv.v.folded)
 	}
 }
 
@@ -220,7 +218,7 @@ func TestPickerRows(t *testing.T) {
 		tv.t.w = w
 		for _, k := range []string{"g", "f", "t"} {
 			tv.keys(k + "a")
-			rows := tv.pickerRows()
+			rows := tv.picker.rows(w, tv.bodyH())
 			if len(rows) != tv.bodyH() {
 				t.Errorf("w=%d %s: %d rows, want %d", w, k, len(rows), tv.bodyH())
 			}
@@ -234,7 +232,76 @@ func TestPickerRows(t *testing.T) {
 	}
 	tv := newTestTUIView(t)
 	tv.keys("fzzz")
-	if got := escRE.ReplaceAllString(tv.pickerRows()[1], ""); !strings.Contains(got, "No matches") {
+	if got := escRE.ReplaceAllString(tv.picker.rows(80, tv.bodyH())[1], ""); !strings.Contains(got, "No matches") {
 		t.Errorf("row 1 = %q", got)
+	}
+}
+
+// The picker alone, as the scrollback view uses it: keys, taps, and the
+// fold toggle.
+func TestPicker(t *testing.T) {
+	files := parseFiles(splitLines(pickerDiff), nil)
+	folded := map[string]bool{
+		"a_test.go": true,
+	}
+	type in = input
+	key := func(k string) in {
+		return in{
+			kind: inKey,
+			key:  k,
+		}
+	}
+	p := newPicker(pickFile, files, folded)
+	p.rows(80, 10)
+	for _, ev := range []in{key("a"), key("down"), key("enter")} {
+		p.input(ev)
+	}
+	if it, ok := p.choice(); !ok || files[it.file].Path != "a_test.go" {
+		t.Errorf("choice %+v %v, want a_test.go", it, ok)
+	}
+	// A tap on the second match (row 2: the query is row 0).
+	p = newPicker(pickFile, files, folded)
+	p.rows(80, 10)
+	p.input(in{
+		kind: inTap,
+		y:    2,
+	})
+	if it, ok := p.choice(); !ok || files[it.file].Path != "a_test.go" {
+		t.Errorf("tap: choice %+v %v, want a_test.go", it, ok)
+	}
+	// esc closes with no choice.
+	p = newPicker(pickFile, files, folded)
+	p.input(key("esc"))
+	if _, ok := p.choice(); !p.done || ok {
+		t.Errorf("esc: done %v, choice %v", p.done, ok)
+	}
+	// Fold: the matches are all folded, so they open.
+	p = newPicker(pickFold, files, folded)
+	for _, k := range []string{"t", "e", "s", "t", "enter"} {
+		p.input(key(k))
+	}
+	if opened := p.toggleFolds(folded); len(opened) != 1 || folded["a_test.go"] {
+		t.Errorf("opened %v, folded %v", opened, folded)
+	}
+}
+
+func TestViewerFoldTests(t *testing.T) {
+	v := &viewer{
+		diff: &Diff{
+			Files: parseFiles(splitLines(pickerDiff), nil),
+		},
+	}
+	v.foldTests()
+	if !v.folded["a_test.go"] || v.folded["a.go"] {
+		t.Fatalf("folded = %v", v.folded)
+	}
+	_, idx := Render(v.diff, Meta{}, 80, LayoutDesktop, RenderOptions{
+		Folded: v.folded,
+	})
+	if idx.lineRow(1, "new", 2) >= 0 {
+		t.Errorf("a line of a folded file has a row")
+	}
+	if row := idx.lineRow(2, "new", 2); row < 0 || idx.Meta[row].File != 2 {
+		t.Errorf("lineRow of b.go line 2 = %d", row)
 	}
 }

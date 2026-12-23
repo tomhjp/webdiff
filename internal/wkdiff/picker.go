@@ -1,20 +1,25 @@
 package wkdiff
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"path"
 	"strings"
 	"unicode/utf8"
 )
 
-// This file is the fuzzy finder of the full-screen view: a query row and
-// a list of matches, in place of the body of the diff. It has three
-// kinds:
+// This file is the fuzzy finder of wk diff: a query row and a list of
+// matches, as in fzf. It has three kinds:
 //
 //   - g (pickFile): the files. Return goes to the file.
 //   - f (pickLine): the lines of the diff. Return goes to the line.
 //   - t (pickFold): the files, with their fold state. Return folds all
 //     the files that match, or opens them if they are all folded.
+//
+// The full-screen view shows the finder in place of its body. The
+// scrollback view shows it on the alternate screen (runPicker), and then
+// renders again or asks the app to scroll.
 
 type pickKind int
 
@@ -27,7 +32,7 @@ const (
 // pickItem is one thing that the finder can find.
 type pickItem struct {
 	text []rune // what the query matches, as it shows
-	file int    // the index of the file in Diff.Files
+	file int    // the index of the file in the diff
 	// For pickLine.
 	kind byte // '+', '-', or ' '
 	side string
@@ -35,14 +40,23 @@ type pickItem struct {
 }
 
 type picker struct {
-	kind  pickKind
-	items []pickItem
-	query []rune
+	kind   pickKind
+	files  []*File
+	folded map[string]bool // to show the fold state; the picker does not change it
+	items  []pickItem
+	query  []rune
 	// The matches: indexes into items, the best first.
 	hits    []int
 	matches []fuzzyMatch
 	sel     int // the selected match
 	off     int // the first match on the screen
+	h       int // the number of rows of matches on the screen
+
+	// done is true when the user closed the finder; ok is true if it
+	// was with return (or a tap on a match), and chosen is then the
+	// match.
+	done, ok bool
+	chosen   int
 }
 
 func (p *picker) title() string {
@@ -55,12 +69,15 @@ func (p *picker) title() string {
 	return "Go to file"
 }
 
-// newPicker makes a finder of kind over the files of the diff.
-func (tv *tuiView) newPicker(kind pickKind) *picker {
+// newPicker makes a finder of kind over files.
+func newPicker(kind pickKind, files []*File, folded map[string]bool) *picker {
 	p := &picker{
-		kind: kind,
+		kind:   kind,
+		files:  files,
+		folded: folded,
+		h:      1,
 	}
-	for fi, f := range tv.v.diffFiles() {
+	for fi, f := range files {
 		if kind != pickLine {
 			p.items = append(p.items, pickItem{
 				text: []rune(visibleText(f.Path)),
@@ -102,7 +119,7 @@ func (p *picker) filter() {
 	p.sel, p.off = 0, 0
 }
 
-func (p *picker) move(n, listH int) {
+func (p *picker) move(n int) {
 	if len(p.hits) == 0 {
 		return
 	}
@@ -110,27 +127,34 @@ func (p *picker) move(n, listH int) {
 	if p.sel < p.off {
 		p.off = p.sel
 	}
-	if p.sel >= p.off+listH {
-		p.off = p.sel - listH + 1
+	if p.sel >= p.off+p.h {
+		p.off = p.sel - p.h + 1
 	}
 }
 
-// pickerH is the number of rows of matches on the screen: the body less
-// the query row.
-func (tv *tuiView) pickerH() int {
-	return max(1, tv.bodyH()-1)
+// input handles one input. Rows count from the query row (0).
+func (p *picker) input(ev input) {
+	switch ev.kind {
+	case inWheel:
+		p.move(ev.dy)
+	case inPaste:
+		p.query = append(p.query, []rune(strings.ReplaceAll(ev.text, "\n", " "))...)
+		p.filter()
+	case inTap:
+		if k := p.off + ev.y - 1; ev.y >= 1 && k < len(p.hits) {
+			p.done, p.ok, p.chosen = true, true, k
+		}
+	case inKey:
+		p.key(ev.key)
+	}
 }
 
-// pickerKey handles a key in the finder.
-func (tv *tuiView) pickerKey(key string) {
-	p := tv.picker
-	tv.dirty = true
-	h := tv.pickerH()
+func (p *picker) key(key string) {
 	switch key {
 	case "enter":
-		tv.pickerAccept(p.sel)
+		p.done, p.ok, p.chosen = true, true, p.sel
 	case "esc", "ctrl+c":
-		tv.picker = nil
+		p.done = true
 	case "backspace":
 		if len(p.query) > 0 {
 			p.query = p.query[:len(p.query)-1]
@@ -140,13 +164,13 @@ func (tv *tuiView) pickerKey(key string) {
 		p.query = nil
 		p.filter()
 	case "up", "ctrl+p":
-		p.move(-1, h)
+		p.move(-1)
 	case "down", "ctrl+n", "tab":
-		p.move(1, h)
+		p.move(1)
 	case "pgup":
-		p.move(-h, h)
+		p.move(-p.h)
 	case "pgdown", "ctrl+d":
-		p.move(h, h)
+		p.move(p.h)
 	default:
 		if utf8.RuneCountInString(key) == 1 {
 			p.query = append(p.query, []rune(key)...)
@@ -155,89 +179,46 @@ func (tv *tuiView) pickerKey(key string) {
 	}
 }
 
-// pickerAccept acts on the match sel, and closes the finder.
-func (tv *tuiView) pickerAccept(sel int) {
-	p := tv.picker
-	tv.picker = nil
-	tv.dirty = true
-	fs := tv.v.diffFiles()
-	if p.kind == pickFold {
-		tv.toggleFolds(p)
-		return
+// choice returns the chosen item, for pickFile and pickLine.
+func (p *picker) choice() (pickItem, bool) {
+	if !p.ok || p.chosen < 0 || p.chosen >= len(p.hits) {
+		return pickItem{}, false
 	}
-	if sel < 0 || sel >= len(p.hits) {
-		return
-	}
-	it := p.items[p.hits[sel]]
-	if it.file >= len(fs) {
-		return
-	}
-	switch p.kind {
-	case pickFile:
-		tv.goToFile(it.file)
-	case pickLine:
-		tv.goToLine(it.file, it.side, it.line)
-	}
+	it := p.items[p.hits[p.chosen]]
+	return it, it.file < len(p.files)
 }
 
-// toggleFolds folds the files that match the query of p, or opens them
-// if they are all folded.
-func (tv *tuiView) toggleFolds(p *picker) {
-	fs := tv.v.diffFiles()
-	var paths []string
+// toggleFolds folds the files that match, or opens them if they are all
+// folded. It returns the files that it opened.
+func (p *picker) toggleFolds(folded map[string]bool) (opened []int) {
+	var files []int
 	allFolded := true
 	for _, i := range p.hits {
 		f := p.items[i].file
-		if f >= len(fs) {
+		if f >= len(p.files) {
 			continue
 		}
-		paths = append(paths, fs[f].Path)
-		if !tv.folded[fs[f].Path] {
+		files = append(files, f)
+		if !folded[p.files[f].Path] {
 			allFolded = false
 		}
 	}
-	if len(paths) == 0 {
-		return
-	}
-	for _, pth := range paths {
+	for _, f := range files {
 		if allFolded {
-			delete(tv.folded, pth)
+			delete(folded, p.files[f].Path)
 		} else {
-			tv.folded[pth] = true
+			folded[p.files[f].Path] = true
 		}
 	}
-	tv.relayout(-1)
-}
-
-// goToFile opens the file f and puts its heading at the top.
-func (tv *tuiView) goToFile(f int) {
-	delete(tv.folded, tv.v.diffFiles()[f].Path)
-	tv.layout()
-	if f < len(tv.idx.Files) {
-		tv.offset = tv.idx.Files[f].Row
+	if allFolded {
+		return files
 	}
-	tv.clamp()
+	return nil
 }
 
-// goToLine opens the file f and shows its line, a third of the way
-// down the body.
-func (tv *tuiView) goToLine(f int, side string, line int) {
-	delete(tv.folded, tv.v.diffFiles()[f].Path)
-	tv.layout()
-	for i, m := range tv.idx.Meta {
-		if m.Kind == 'l' && m.File == f && m.Side == side && m.Line == line {
-			tv.offset = i - tv.bodyH()/3
-			break
-		}
-	}
-	tv.clamp()
-}
-
-// pickerRows returns the rows of the body for the finder.
-func (tv *tuiView) pickerRows() []string {
-	p := tv.picker
-	w := tv.t.w
-	h := tv.pickerH()
+// rows returns h rows of width w: the query row, then the matches.
+func (p *picker) rows(w, h int) []string {
+	p.h = max(1, h-1)
 	bg := paneBar.BG
 	q := text(" "+p.title()+" ", Style{BG: bg, Bold: true})
 	q = append(q, text("› ", Style{BG: bg, FG: indexed(4), Bold: true})...)
@@ -245,17 +226,16 @@ func (tv *tuiView) pickerRows() []string {
 	q = append(q, text("▏", Style{BG: bg, FG: indexed(4), Bold: true})...)
 	count := text(fmt.Sprintf(" %d/%d ", len(p.hits), len(p.items)), Style{BG: bg, Faint: true})
 	rows := []string{emitRow(w, leftRight(w, q, count), &bg)}
-	for y := range h {
+	for y := range p.h {
 		k := p.off + y
-		if k >= len(p.hits) {
-			if k == 0 {
-				rows = append(rows, emitRow(w, text("   No matches.", faintStyle), nil))
-				continue
-			}
+		switch {
+		case k < len(p.hits):
+			rows = append(rows, p.row(k, w))
+		case k == 0:
+			rows = append(rows, emitRow(w, text("   No matches.", faintStyle), nil))
+		default:
 			rows = append(rows, "")
-			continue
 		}
-		rows = append(rows, tv.pickerRow(p, k, w))
 	}
 	return rows
 }
@@ -265,11 +245,11 @@ var (
 	pickMatch = Style{FG: indexed(3), Bold: true}
 )
 
-// pickerRow is the row of the match k.
-func (tv *tuiView) pickerRow(p *picker, k, w int) string {
+// row is the row of the match k.
+func (p *picker) row(k, w int) string {
 	it := p.items[p.hits[k]]
 	m := p.matches[k]
-	fs := tv.v.diffFiles()
+	f := p.files[it.file]
 	var base Style
 	var fill *Color
 	if k == p.sel {
@@ -301,9 +281,7 @@ func (tv *tuiView) pickerRow(p *picker, k, w int) string {
 	if k == p.sel {
 		lead = text("▌", st(Style{FG: indexed(4)}))
 	}
-	switch p.kind {
-	case pickLine:
-		f := fs[it.file]
+	if p.kind == pickLine {
 		loc := text(fmt.Sprintf(" %s:%d", path.Base(f.Path), it.line), st(Style{Faint: true}))
 		sign, sst := " ", Style{Faint: true}
 		switch it.kind {
@@ -315,52 +293,75 @@ func (tv *tuiView) pickerRow(p *picker, k, w int) string {
 		left := append(lead, text(sign+" ", st(sst))...)
 		left = append(left, marked(it.text, m.pos, Style{})...)
 		return emitRow(w, leftRight(w, left, loc), fill)
-	default:
-		f := fs[it.file]
-		left := append(lead, text(string(f.Status)+" ", st(statusStyle(f.Status)))...)
-		if p.kind == pickFold {
-			mark := "▾ "
-			if tv.folded[f.Path] {
-				mark = "▸ "
-			}
-			left = append(left, text(mark, st(Style{Faint: true}))...)
-		}
-		// The name is bold, as in the headings.
-		dir := len([]rune(path.Dir(visibleText(f.Path)) + "/"))
-		if !strings.Contains(f.Path, "/") {
-			dir = 0
-		}
-		var name []cell
-		for i, c := range marked(it.text, m.pos, Style{}) {
-			if i >= dir && c.style.FG.Kind == ColorDefault {
-				c.style.Bold = true
-			}
-			name = append(name, c)
-		}
-		right := append(statCells(f.Added, f.Removed, f.Binary), text(" ", st(Style{}))...)
-		for i := range right {
-			right[i].style = st(right[i].style)
-		}
-		room := w - cellsWidth(left) - cellsWidth(right) - 1
-		left = append(left, truncateLeft(name, max(room, 6))...)
-		return emitRow(w, leftRight(w, left, right), fill)
 	}
+	left := append(lead, text(string(f.Status)+" ", st(statusStyle(f.Status)))...)
+	if p.kind == pickFold {
+		mark := "▾ "
+		if p.folded[f.Path] {
+			mark = "▸ "
+		}
+		left = append(left, text(mark, st(Style{Faint: true}))...)
+	}
+	// The name is bold, as in the headings.
+	dir := 0
+	if strings.Contains(f.Path, "/") {
+		dir = len([]rune(path.Dir(visibleText(f.Path)) + "/"))
+	}
+	var name []cell
+	for i, c := range marked(it.text, m.pos, Style{}) {
+		if i >= dir && c.style.FG.Kind == ColorDefault {
+			c.style.Bold = true
+		}
+		name = append(name, c)
+	}
+	right := append(statCells(f.Added, f.Removed, f.Binary), text(" ", Style{})...)
+	for i := range right {
+		right[i].style = st(right[i].style)
+	}
+	room := w - cellsWidth(left) - cellsWidth(right) - 1
+	left = append(left, truncateLeft(name, max(room, 6))...)
+	return emitRow(w, leftRight(w, left, right), fill)
 }
 
-// pickerTap acts on a tap at row y of the screen (1 is the query row).
-func (tv *tuiView) pickerTap(y int) {
-	p := tv.picker
-	tv.dirty = true
-	k := p.off + y - 2
-	if y < 2 || k >= len(p.hits) {
-		return
+// runPicker shows the finder p on the alternate screen, until the user
+// closes it. pending are the bytes that came after the key that opened
+// it. It returns false if ctx ended or stdin closed.
+func (v *viewer) runPicker(ctx context.Context, p *picker, pending []byte) bool {
+	t := newTUI(v.in)
+	defer func() {
+		t.close()
+		// The scrollback view hides the cursor; close shows it.
+		io.WriteString(v.out, "\x1b[?25l")
+	}()
+	evs, _ := parseInput(pending)
+	for _, ev := range evs {
+		if p.done {
+			break
+		}
+		p.input(ev)
 	}
-	tv.pickerAccept(k)
+	for !p.done {
+		t.draw(p.rows(t.w, t.h))
+		select {
+		case <-ctx.Done():
+			return false
+		case ev, ok := <-t.inputs:
+			if !ok {
+				return false
+			}
+			if ev.kind == inResize {
+				t.size()
+				continue
+			}
+			p.input(ev)
+		}
+	}
+	return true
 }
 
 // isTestFile reports whether a path is a test: a Go test, a test or spec
 // file of JavaScript or TypeScript, a Python test, or a file in a test
-// directory. The full-screen view folds them at first.
+// directory. wk diff folds them at first.
 func isTestFile(p string) bool {
 	base := path.Base(p)
 	for _, dir := range strings.Split(path.Dir(p), "/") {
@@ -377,4 +378,23 @@ func isTestFile(p string) bool {
 		return true
 	}
 	return false
+}
+
+// foldTests folds the test files of the diff that have no fold state
+// yet. A file that the user opened stays open.
+func (v *viewer) foldTests() {
+	if v.folded == nil {
+		v.folded = map[string]bool{}
+	}
+	if v.foldSeen == nil {
+		v.foldSeen = map[string]bool{}
+	}
+	for _, f := range v.diffFiles() {
+		if !v.foldSeen[f.Path] {
+			v.foldSeen[f.Path] = true
+			if isTestFile(f.Path) {
+				v.folded[f.Path] = true
+			}
+		}
+	}
 }
