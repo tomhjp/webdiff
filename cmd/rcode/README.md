@@ -10,7 +10,7 @@ machine of the shell. Install it as `code`, ahead of the real one on
 | No Rex, no ssh, the real `code` is on PATH | | Runs the real `code`. |
 | A Rex pane on this Mac | Rex for Mac | Runs the real `code`. |
 | A Rex pane on a remote host | Rex for iOS | Opens a folder in a Rex file browser, and files in the Rex file viewer, beside the pane. |
-| A Rex pane on a remote host | Rex for Mac | Records the request on the host. The key **cmd+shift+o** ("Open in VS Code") in Rex for Mac then opens VS Code with Remote-SSH to that host. |
+| A Rex pane on a remote host | Rex for Mac | Asks the Mac: `rcode watch` on the Mac shows a dialog, and on **Open** opens VS Code with Remote-SSH to that host. Also records the request on the host, for the key **cmd+shift+o** ("Open in VS Code") when `rcode watch` does not run. |
 | ssh with no Rex | | Prints the `vscode://` link to open from your computer. |
 
 It takes `code [-g] PATH[:LINE]...`. With no path it opens `.`. `-n` and
@@ -38,6 +38,15 @@ On the Mac, copy a binary from the host (built there with
     grep -q 'require("rcode")' ~/.config/rex/init.lua 2>/dev/null || echo 'require("rcode")' >> ~/.config/rex/init.lua
     rex config reload
 
+Then start the watcher for each remote Rex host, with the Mac's label of
+the host (`rex hosts list` on the Mac), at login:
+
+    ~/.local/bin/rcode plist -server sandbox > ~/Library/LaunchAgents/com.tomhjp.rcode.watch.sandbox.plist
+    launchctl load ~/Library/LaunchAgents/com.tomhjp.rcode.watch.sandbox.plist
+    tail -f ~/Library/Logs/rcode-watch.log
+
+or run `~/.local/bin/rcode watch -server sandbox` in a terminal.
+
 Optional on the Mac: `ln -sf ~/.local/bin/rcode ~/.local/bin/code`, if
 `~/.local/bin` comes before the real `code` on `PATH`. In a terminal of the
 Mac it runs the real `code`.
@@ -55,6 +64,27 @@ alias of `~/.ssh/config`, add a line to `~/.config/rcode/hosts` on the Mac:
 
     # Rex host label   ssh host
     sandbox            tproctor-llm-sandbox
+
+## How `rcode watch` works
+
+1. `code PATH` in a remote pane writes a program status report to its
+   terminal (OSC 7501): `state=blocked:kind=permission:app=rcode:id=rcode/<random>`
+   and `msg` = `Open in VS Code: PATH[:LINE] ...`. Rex shows the pane as
+   waiting, and sends `terminal.program_status_changed` to whoever follows
+   the session's events. Rex removes the record at the next shell prompt.
+2. `rcode watch -server LABEL` on the Mac runs `rex -S LABEL events --all
+   --json` (a connection from the Mac to the host; no listener on the
+   Mac). It takes only reports with exactly that app, state, kind, and id
+   form, and checks each path.
+3. It shows a dialog of macOS: the Mac's label of the host, the paths, and
+   the ssh host from the Mac. **Cancel** is the default button, so a
+   stray Return does not open anything; the dialog gives up after 60 s.
+   One dialog at a time; requests that come while one is open are
+   dropped, and the same request again within 10 s is ignored.
+4. On **Open**, it opens `vscode://vscode-remote/ssh-remote+HOST/PATH[:LINE]`.
+
+`rcode watch -server LABEL -dry-run` prints the requests and URLs and asks
+nothing (for tests, on any OS).
 
 ## How "Open in VS Code" (the key) works
 
@@ -79,8 +109,17 @@ The rules are the rules of webdiff for the laptop
 ([docs/security.md](../../docs/security.md)): the remote host is not
 trusted.
 
-- **You start each open on the Mac**, with the key or the palette. The
-  host cannot open anything on the Mac by itself.
+- **You start each open on the Mac**: a click on **Open** in the dialog of
+  `rcode watch`, or the key or the palette. The host cannot open anything
+  on the Mac by itself; it can only ask, and the dialog says which host
+  asks (the Mac's label, not text from the host).
+- `rcode watch` is a laptop program that a request from the host starts:
+  an exception to rule 1 of webdiff's security model, which forbids such
+  programs (no local server, no URL scheme handler). What limits it: it
+  opens no listener (it connects out with `rex -S`), the only action is a
+  question, and the action after **Open** has a target that the Mac
+  chose. A hostile host can show the dialog again and again (one at a
+  time, with a pause); stop `rcode watch` if it does.
 - **The Mac chooses the ssh host**, from its own host list or
   `~/.config/rcode/hosts`. The host gives only paths.
 - **rcode checks each path and line** with the patterns of `aix`
@@ -116,7 +155,9 @@ Rex (see its first lines).
 - A Rex host that is reached only through Rex (no ssh) needs an entry in
   `~/.config/rcode/hosts` with an ssh route.
 - On iOS, a line number is ignored.
-- Not tested on a Mac yet: that Rex for Mac runs `rcode_open` of its home
-  config with `ctx.server` for a remote pane (the Rex API docs say so:
-  `client.action`, field `server`). On the sandbox, a harness for the
-  action showed the rest working: the request, the checks, the URLs.
+- Not tested on a Mac yet: the dialog (`osascript`), the launchd agent,
+  and that Rex for Mac runs `rcode_open` of its home config with
+  `ctx.server` for a remote pane (the Rex API docs say so: `client.action`,
+  field `server`). On the sandbox, a test server, `rcode watch -dry-run`,
+  and a harness for the action showed the rest working: the report, the
+  event, the filters, the URLs.

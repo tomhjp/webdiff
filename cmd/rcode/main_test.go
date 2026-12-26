@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"os"
@@ -207,5 +208,95 @@ func TestHostFromFile(t *testing.T) {
 func TestLuaQuote(t *testing.T) {
 	if got := luaQuote(`/Users/a "b"\c`); got != `"/Users/a \"b\"\\c"` {
 		t.Errorf("luaQuote = %s", got)
+	}
+}
+
+// eventLine makes a line of "rex events --all --json" with a program
+// status record, as Rex 1.1.0-snapshot.3731 sends it.
+func eventLine(id, state, kind, app, msg string) []byte {
+	rec := map[string]any{
+		"id":            id,
+		"state":         state,
+		"kind":          kind,
+		"app":           app,
+		"effective_app": app,
+		"msg":           msg,
+		"owner":         map[string]any{"pid": 1, "name": "bash"},
+	}
+	ev := map[string]any{
+		"type": "session_event",
+		"payload": map[string]any{
+			"session_id": "session:01a2a446-f61e-7d43-9839-7922995edbad",
+			"event": map[string]any{
+				"type": "block_event",
+				"payload": map[string]any{
+					"block_id":     "block:01a2a446-f635-74a0-bdeb-e07c05731bec",
+					"creator_name": "com.superlogical.terminal",
+					"name":         "program_status_changed",
+					"payload":      map[string]any{"id": id, "record": rec, "reason": "report"},
+				},
+			},
+		},
+	}
+	b, _ := json.Marshal(ev)
+	return b
+}
+
+func TestParseOpenEvent(t *testing.T) {
+	// A line copied from rex events --all --json.
+	real := []byte(`{"type":"session_event","payload":{"session_id":"session:01a2a446-f61e-7d43-9839-7922995edbad","event":{"type":"block_event","payload":{"block_id":"block:01a2a446-f635-74a0-bdeb-e07c05731bec","creator_name":"com.superlogical.terminal","name":"program_status_changed","payload":{"id":"rcode/abc123","record":{"id":"rcode/abc123","state":"blocked","kind":"permission","app":"rcode","effective_app":"rcode","msg":"Open in VS Code: /home/ubuntu/ai/webdiff:12 /tmp/x","owner":{"pid":381125,"name":"bash"}},"reason":"report"}}}}}`)
+	got, ok := parseOpenEvent(real)
+	want := []target{{Path: "/home/ubuntu/ai/webdiff", Line: 12}, {Path: "/tmp/x"}}
+	if !ok || len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("parseOpenEvent(real) = %+v, %v", got, ok)
+	}
+	bad := [][]byte{
+		eventLine("rcode/1", "working", "permission", "rcode", "Open in VS Code: /a"),
+		eventLine("rcode/1", "blocked", "auth", "rcode", "Open in VS Code: /a"),
+		eventLine("rcode/1", "blocked", "permission", "other", "Open in VS Code: /a"),
+		eventLine("x/1", "blocked", "permission", "rcode", "Open in VS Code: /a"),
+		eventLine("rcode/1", "blocked", "permission", "rcode", "Open: /a"),
+		eventLine("rcode/1", "blocked", "permission", "rcode", "Open in VS Code: /a;rm -rf ~"),
+		eventLine("rcode/1", "blocked", "permission", "rcode", "Open in VS Code: /a/../b"),
+		eventLine("rcode/1", "blocked", "permission", "rcode", "Open in VS Code: rel"),
+		eventLine("rcode/1", "blocked", "permission", "rcode", "Open in VS Code: /a:x"),
+		eventLine("rcode/1", "blocked", "permission", "rcode", "Open in VS Code: "+strings.Repeat("/a ", 11)),
+		[]byte(`{"type":"session_created"}`),
+		[]byte(`not json`),
+	}
+	for _, b := range bad {
+		if ts, ok := parseOpenEvent(b); ok {
+			t.Errorf("parseOpenEvent(%s) = %+v, want no", b, ts)
+		}
+	}
+}
+
+func TestStatusReportRoundTrip(t *testing.T) {
+	ts := []target{{Path: "/home/u/ai/webdiff/main.go", Line: 42}, {Path: "/home/u/docs"}}
+	seq, err := statusReport(ts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(seq, "\x1b]7501;state=blocked:kind=permission:app=rcode:id=rcode/") || !strings.HasSuffix(seq, "\x1b\\") {
+		t.Fatalf("statusReport = %q", seq)
+	}
+	// Decode msg as Rex does, then parse the event as rcode watch does.
+	body := strings.TrimSuffix(strings.TrimPrefix(seq, "\x1b]7501;"), "\x1b\\")
+	kv := map[string]string{}
+	for _, p := range strings.Split(body, ":") {
+		k, v, _ := strings.Cut(p, "=")
+		kv[k] = v
+	}
+	msg, err := base64.StdEncoding.DecodeString(kv["msg"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := parseOpenEvent(eventLine(kv["id"], kv["state"], kv["kind"], kv["app"], string(msg)))
+	if !ok || len(got) != 2 || got[0] != ts[0] || got[1] != ts[1] {
+		t.Errorf("round trip = %+v, %v", got, ok)
+	}
+	long := []target{{Path: "/" + strings.Repeat("a", 2100)}}
+	if _, err := statusReport(long); err == nil {
+		t.Error("statusReport(long): no error")
 	}
 }

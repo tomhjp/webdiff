@@ -3,9 +3,12 @@
 //
 //   - In a terminal of VS Code, or on the machine of the screen, it runs
 //     the real code.
-//   - In a Rex pane of a remote host that Rex for Mac shows, it records
-//     the request on the host. The key of the "Open in VS Code" action in
-//     Rex for Mac then opens VS Code with Remote-SSH to that host.
+//   - In a Rex pane of a remote host that Rex for Mac shows, it asks the
+//     Mac with a program status report of the pane (OSC 7501). "rcode
+//     watch" on the Mac follows the host's events, asks the user in a
+//     dialog, and opens VS Code with Remote-SSH to that host. It also
+//     records the request on the host, for the key of the "Open in VS
+//     Code" action in Rex for Mac.
 //   - In a Rex pane that Rex for iOS shows, it opens the folder in a Rex
 //     file browser, and the files in the Rex file viewer, beside the
 //     pane.
@@ -19,13 +22,18 @@
 //	                               open VS Code on this machine (the Mac)
 //	rcode lua                      print the Rex config for the Mac
 //	rcode where                    print what "code" would do here, and why
+//	rcode watch -server LABEL      on the Mac: ask in a dialog, and open
+//	                               VS Code, when "code" runs on that host
+//	rcode plist -server LABEL      print a launchd agent for rcode watch
 //
 // See README.md for the setup and the security rules.
 package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -83,6 +91,10 @@ func main() {
 			err = cmdLua(args[1:])
 		case "where":
 			err = cmdWhere()
+		case "watch":
+			err = cmdWatch(args[1:])
+		case "plist":
+			err = cmdPlist(args[1:])
 		default:
 			usage()
 		}
@@ -102,6 +114,8 @@ func usage() {
                                  open VS Code on this machine (Rex for Mac runs it)
   rcode lua                      print the Rex config for the Mac
   rcode where                    print what "code" would do here, and why
+  rcode watch -server LABEL      on the Mac: ask, and open VS Code, when "code" runs on that Rex host
+  rcode plist -server LABEL      on the Mac: print a launchd agent for rcode watch
 `)
 	os.Exit(2)
 }
@@ -182,7 +196,7 @@ func (m mode) String() string {
 	case modeRexBlocks:
 		return "open Rex blocks (file browser, file viewer) beside the pane"
 	case modeMac:
-		return "record the request for the key in Rex for Mac"
+		return "ask the Mac (rcode watch shows a dialog), and record the request for the key in Rex for Mac"
 	default:
 		return "print the vscode:// link"
 	}
@@ -519,9 +533,58 @@ func requestMac(block string, ts []target) error {
 	if err := os.WriteFile(f, b, 0o600); err != nil {
 		return err
 	}
-	fmt.Printf("rcode: to open %s in VS Code on your Mac, press the key of \"Open in VS Code\" (cmd+shift+o) in Rex within %d minutes.\n",
-		describe(ts), int(pendingTTL/time.Minute))
+	// Ask "rcode watch" on the Mac, through a program status report of
+	// this terminal (OSC 7501).
+	asked := false
+	if seq, err := statusReport(ts); err != nil {
+		fmt.Fprintf(os.Stderr, "rcode: %s\n", err)
+	} else if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
+		_, err = tty.WriteString(seq)
+		tty.Close()
+		asked = err == nil
+	}
+	what := describe(ts)
+	if asked {
+		fmt.Printf("rcode: asked your Mac to open %s in VS Code. Confirm there (rcode watch), or press cmd+shift+o in Rex within %d minutes.\n",
+			what, int(pendingTTL/time.Minute))
+	} else {
+		fmt.Printf("rcode: to open %s in VS Code on your Mac, press the key of \"Open in VS Code\" (cmd+shift+o) in Rex within %d minutes.\n",
+			what, int(pendingTTL/time.Minute))
+	}
 	return nil
+}
+
+// The program status report (OSC 7501) that asks "rcode watch" on the
+// Mac to open targets: state blocked, kind permission (it waits for the
+// user), app rcode, and msg statusPrefix and the targets, as PATH or
+// PATH:LINE, separated by spaces. Paths have no spaces (checkTarget).
+// Rex removes the record at the next shell prompt.
+const (
+	statusApp    = "rcode"
+	statusPrefix = "Open in VS Code: "
+	// statusMaxMsg is the limit of msg in the protocol, decoded.
+	statusMaxMsg = 2048
+)
+
+func statusReport(ts []target) (string, error) {
+	var parts []string
+	for _, t := range ts {
+		p := t.Path
+		if t.Line > 0 {
+			p += ":" + strconv.Itoa(t.Line)
+		}
+		parts = append(parts, p)
+	}
+	msg := statusPrefix + strings.Join(parts, " ")
+	if len(msg) > statusMaxMsg {
+		return "", errors.New("the paths are too long to ask the Mac")
+	}
+	var id [6]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("\x1b]7501;state=blocked:kind=permission:app=%s:id=%s/%x:msg=%s\x1b\\",
+		statusApp, statusApp, id, base64.StdEncoding.EncodeToString([]byte(msg))), nil
 }
 
 // rexOpen asks the Rex app that owns the pane to open the VS Code URLs.
