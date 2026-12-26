@@ -25,6 +25,7 @@ workstation in milestone 2. `deploy/install.sh` sets up both
 | `internal/prs/` | The pull request and the issues of each branch, for `wdd` |
 | `clients/` | The SwiftUI apps for macOS and iOS (`WebdiffKit`; `Sources/WebdiffProto` is generated) |
 | `cmd/aix/`, `vscode/` | `aix`, the CLI on the laptop for GitHub and editors, and its VS Code extension ([docs/aix.md](docs/aix.md)) |
+| `cmd/rcode/` | `rcode`, the `code` command for every terminal: the real VS Code, VS Code on the Mac by Remote-SSH for a remote Rex pane (after a key press), or Rex blocks on iOS ([README](cmd/rcode/README.md)) |
 | `proto/` | The protos of the sandbox and hub services, the buf config, and `generate.sh` |
 | `gen/` | Go code from `proto/generate.sh`; do not edit |
 | `internal/repostats/`, `internal/gitindex/` | Checkout stats and private git indexes, for `webdiff` |
